@@ -13233,6 +13233,14 @@ data:
       echo "⚠️ Could not reconcile CMS Updates tag relationships."
     fi
 
+    # Bind only the existing external preview Changelog content. Do not block
+    # CMS startup if the live content differs from the expected template.
+    if command -v run_changelog_ssr_preview_mutation >/dev/null 2>&1; then
+      if ! run_changelog_ssr_preview_mutation; then
+        echo "WARNING: Changelog SSR preview binding not applied; inspect targeted migration logs."
+      fi
+    fi
+
     RECON_DURATION_MS=$(( ($(date +%s) - RECON_STARTED_EPOCH) * 1000 ))
     psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
       "SET search_path TO directus, public; \
