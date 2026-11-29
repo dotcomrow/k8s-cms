@@ -6764,6 +6764,29 @@ data:
          EXECUTE FUNCTION directus.sync_cms_block_metadata_from_page();"
     fi
 
+    if [ "${CMS_PAGES_TABLE_EXISTS}" = "1" ] && [ "${CMS_PAGE_BLOCKS_TABLE_EXISTS}" = "1" ] && [ "${CMS_BLOCK_CONTENT_REF_TABLE_EXISTS}" = "1" ]; then
+      _psql_yb_retry "UPDATE directus.cms_page_blocks pb \
+         SET slot = desired.slot \
+        FROM directus.cms_pages p, \
+             directus.cms_block_content_ref cr, \
+             (VALUES \
+               ('studio-hero', 'hero'), \
+               ('product-showcase', 'products'), \
+               ('currently-building', 'building'), \
+               ('studio-cta', 'cta') \
+             ) AS desired(template_key, slot) \
+       WHERE p.id = pb.page_id \
+         AND pb.collection = 'cms_block_content_ref' \
+         AND cr.id::text = pb.item \
+         AND cr.template_key = desired.template_key \
+         AND p.site_key = 'external' \
+         AND p.release_channel = 'preview' \
+         AND p.slug = 'home' \
+         AND p.layout_template_key = 'studio-home' \
+         AND pb.slot IS DISTINCT FROM desired.slot;" \
+        "repair external preview studio-home block slots" 12
+    fi
+
     if [ "${CMS_BLOCK_MODULE_TABLE_EXISTS}" = "1" ] && [ "${CMS_MODULES_TABLE_EXISTS}" = "1" ]; then
       psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
         "SET search_path TO directus, public; \
