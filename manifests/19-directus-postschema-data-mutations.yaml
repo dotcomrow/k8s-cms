@@ -565,3 +565,168 @@ data:
 
       echo "INFO: Optional Directus settings seed completed from ${SETTINGS_FILE}."
     }
+
+    # Targeted, additive preview content migration. Does not enable bulk seed/backfill.
+    run_changelog_ssr_preview_mutation() {
+      changelog_sql="$(cat <<'CHANGELOG_SQL'
+    DO $changelog$
+    DECLARE
+      page_id_value uuid;
+      page_count_value integer;
+      target_slot text;
+      expected_key text;
+      ref_row cms_block_content_ref%ROWTYPE;
+      tmpl cms_content_templates%ROWTYPE;
+      fn cms_template_functions%ROWTYPE;
+      match_count integer;
+      revised text;
+      scoped_id uuid;
+      config jsonb := '{"outbound":{"service":"cms_changelog","authentication":"service","query":{"type":"{{@root.page.query.type}}","product":"{{@root.page.query.product}}","q":"{{@root.page.query.q}}","page":"{{@root.page.query.page}}","limit":10}}}'::jsonb;
+    BEGIN
+      SELECT count(*) INTO page_count_value FROM cms_pages
+        WHERE site_key='external' AND release_channel='preview'
+          AND trim(both '/' from slug)='changelog';
+      IF page_count_value=0 THEN
+        RAISE NOTICE 'Changelog SSR: external preview page not present; no data changed';
+        RETURN;
+      END IF;
+      IF page_count_value<>1 THEN
+        RAISE EXCEPTION 'Changelog SSR: ambiguous preview page';
+      END IF;
+      SELECT id INTO STRICT page_id_value FROM cms_pages
+        WHERE site_key='external' AND release_channel='preview'
+          AND trim(both '/' from slug)='changelog';
+    
+      -- A single transaction: a mismatch in either block rolls back both template
+      -- changes and registration. Existing static content, CSS and schema stay intact.
+      FOREACH target_slot IN ARRAY ARRAY['controls','entries'] LOOP
+        expected_key := 'changelog-' || target_slot;
+        SELECT count(*) INTO match_count
+          FROM cms_page_blocks pb JOIN cms_block_content_ref br ON br.id::text=pb.item
+          WHERE pb.page_id=page_id_value AND pb.collection='cms_block_content_ref'
+            AND pb.slot=target_slot;
+        IF match_count<>1 THEN
+          RAISE EXCEPTION 'Changelog SSR: expected one content reference in slot %', target_slot;
+        END IF;
+        SELECT br.* INTO STRICT ref_row
+          FROM cms_page_blocks pb JOIN cms_block_content_ref br ON br.id::text=pb.item
+          WHERE pb.page_id=page_id_value AND pb.collection='cms_block_content_ref'
+            AND pb.slot=target_slot;
+        IF EXISTS (SELECT 1 FROM cms_page_blocks pb WHERE pb.collection='cms_block_content_ref'
+                   AND pb.item=ref_row.id::text AND pb.page_id IS DISTINCT FROM page_id_value) THEN
+          RAISE EXCEPTION 'Changelog SSR: content reference is shared outside target page';
+        END IF;
+        IF ref_row.template_id IS NOT NULL THEN
+          SELECT * INTO tmpl FROM cms_content_templates WHERE id=ref_row.template_id
+            AND release_channel='preview' AND status='published'
+            AND (site_key='external' OR coalesce(btrim(site_key),'')='');
+        ELSE
+          SELECT * INTO tmpl FROM cms_content_templates WHERE template_key=expected_key
+            AND release_channel='preview' AND status='published'
+            AND (site_key='external' OR coalesce(btrim(site_key),'')='')
+            ORDER BY CASE WHEN site_key='external' THEN 0 ELSE 1 END LIMIT 1;
+        END IF;
+        IF NOT FOUND OR tmpl.template_key IS DISTINCT FROM expected_key
+           OR (coalesce(btrim(ref_row.template_key),'')<>'' AND ref_row.template_key<>expected_key) THEN
+          RAISE EXCEPTION 'Changelog SSR: unexpected template for slot %',target_slot;
+        END IF;
+    
+        revised := tmpl.html_template;
+        IF target_slot='controls' THEN
+          IF strpos(revised,'system.changelog_list.filters')=0 THEN
+            IF strpos(revised,'content.filters')=0 OR strpos(revised,'content.products')=0
+               OR strpos(revised,'@root.page.query.type')=0 OR strpos(revised,'@root.page.query.product')=0
+               OR strpos(revised,'@root.page.query.q')=0 THEN
+              RAISE EXCEPTION 'Changelog SSR: controls differ from expected static template';
+            END IF;
+            revised := regexp_replace(revised,'content[.]filters\M','system.changelog_list.filters','g');
+            revised := regexp_replace(revised,'content[.]products\M','system.changelog_list.products','g');
+            revised := regexp_replace(revised,'@root[.]page[.]query[.]type\M','@root.system.changelog_list.selected.type','g');
+            revised := regexp_replace(revised,'@root[.]page[.]query[.]product\M','@root.system.changelog_list.selected.product','g');
+            revised := regexp_replace(revised,'@root[.]page[.]query[.]q\M','@root.system.changelog_list.selected.q','g');
+          END IF;
+          IF strpos(revised,'system.changelog_list.products')=0
+             OR strpos(revised,'system.changelog_list.selected.type')=0
+             OR strpos(revised,'system.changelog_list.selected.product')=0
+             OR strpos(revised,'system.changelog_list.selected.q')=0
+             OR strpos(revised,'@root.page.query.')>0 THEN
+            RAISE EXCEPTION 'Changelog SSR: incomplete or unsafe controls mapping';
+          END IF;
+        ELSE
+          IF strpos(revised,'system.changelog_list.groups')=0 THEN
+            IF strpos(revised,'content.groups')=0 OR strpos(revised,'content.pagination')=0 THEN
+              RAISE EXCEPTION 'Changelog SSR: entries differ from expected static template';
+            END IF;
+            revised := regexp_replace(revised,'content[.]groups\M','system.changelog_list.groups','g');
+            -- Replace only the pagination object and its fields, not static
+            -- content.pagination_aria_label, previous_label or next_label.
+            revised := replace(revised,'{{#if content.pagination}}','{{#if system.changelog_list.has_pagination}}');
+            revised := replace(revised,'{{#if @root.content.pagination}}','{{#if @root.system.changelog_list.has_pagination}}');
+            revised := regexp_replace(revised,'content[.]pagination[.]','system.changelog_list.pagination.','g');
+            revised := regexp_replace(revised,'content[.]clear_href\M','system.changelog_list.clear_href','g');
+          END IF;
+          IF strpos(revised,'system.changelog_list.has_pagination')=0
+             OR strpos(revised,'system.changelog_list.pagination.')=0 THEN
+            RAISE EXCEPTION 'Changelog SSR: incomplete pagination mapping';
+          END IF;
+          IF strpos(revised,'{{#if system.changelog_list.ok}}')=0 THEN
+            revised := '{{#if system.changelog_list.ok}}' || chr(10) || revised || chr(10)
+              || '{{else}}<div class="changelog-entries"><div class="changelog-entries__empty" role="status"><h2>Changelog temporarily unavailable.</h2><p>Please check back shortly.</p></div></div>{{/if}}';
+          END IF;
+        END IF;
+    
+        IF coalesce(btrim(tmpl.site_key),'')='' THEN
+          -- Global templates can be used by unrelated sites. Create a preview-only
+          -- external copy instead, preserving its key, CSS, and content schema.
+          IF EXISTS (SELECT 1 FROM cms_content_templates
+                     WHERE site_key='external' AND release_channel='preview' AND template_key=expected_key) THEN
+            RAISE EXCEPTION 'Changelog SSR: conflicting external template %',expected_key;
+          END IF;
+          IF EXISTS (SELECT 1 FROM cms_block_content_ref br JOIN cms_page_blocks pb
+                      ON pb.collection='cms_block_content_ref' AND pb.item=br.id::text
+                      JOIN cms_pages p ON p.id=pb.page_id
+                      WHERE p.site_key='external' AND p.release_channel='preview'
+                        AND pb.page_id<>page_id_value AND br.template_key=expected_key) THEN
+            RAISE EXCEPTION 'Changelog SSR: global template key used by another external preview page';
+          END IF;
+          scoped_id := md5('suncoast-changelog-preview-ssr:' || expected_key)::uuid;
+          INSERT INTO cms_content_templates(id,template_key,name,status,html_template,css,content_schema,site_key,release_channel,refresh_target,date_created,date_updated)
+            VALUES(scoped_id,tmpl.template_key,tmpl.name,tmpl.status,revised,tmpl.css,tmpl.content_schema,'external','preview','preview',now(),now());
+          UPDATE cms_block_content_ref SET template_id=scoped_id,template_key=expected_key,date_updated=now()
+            WHERE id=ref_row.id;
+        ELSE
+          IF EXISTS (SELECT 1 FROM cms_block_content_ref br JOIN cms_page_blocks pb
+                      ON pb.collection='cms_block_content_ref' AND pb.item=br.id::text
+                      JOIN cms_pages p ON p.id=pb.page_id
+                      WHERE pb.page_id<>page_id_value
+                        AND (br.template_id=tmpl.id OR
+                             (p.site_key='external' AND p.release_channel='preview' AND br.template_key=expected_key))) THEN
+            RAISE EXCEPTION 'Changelog SSR: template % is referenced by another page',expected_key;
+          END IF;
+          UPDATE cms_content_templates SET html_template=revised,date_updated=now()
+            WHERE id=tmpl.id AND html_template IS DISTINCT FROM revised;
+        END IF;
+      END LOOP;
+    
+      SELECT * INTO fn FROM cms_template_functions WHERE token_key='system.changelog_list'
+        AND site_key='external' AND release_channel='preview';
+      IF FOUND THEN
+        IF fn.function_kind IS DISTINCT FROM 'outbound' OR fn.function_config IS DISTINCT FROM config
+           OR fn.status IS DISTINCT FROM 'published' OR fn.review_status IS DISTINCT FROM 'approved' THEN
+          RAISE EXCEPTION 'Changelog SSR: existing function has incompatible configuration';
+        END IF;
+      ELSE
+        INSERT INTO cms_template_functions(id,token_key,name,status,function_kind,handler_key,function_config,
+          output_type,description,review_status,reviewed_by,reviewed_at,site_key,release_channel,refresh_target,date_created,date_updated)
+        VALUES(md5('suncoast-changelog-preview-ssr:system.changelog_list')::uuid,'system.changelog_list',
+          'Changelog List SSR','published','outbound','cms_changelog',config,'json',
+          'Public GitHub changelog feed, resolved by the shell at request time.',
+          'approved','postschema',now(),'external','preview','preview',now(),now());
+      END IF;
+      RAISE NOTICE 'Changelog SSR: verified preview controls, entries and system.changelog_list';
+    END
+    $changelog$;
+    CHANGELOG_SQL
+      )"
+      _psql_yb_retry "${changelog_sql}" "bind external preview Changelog SSR" 12
+    }

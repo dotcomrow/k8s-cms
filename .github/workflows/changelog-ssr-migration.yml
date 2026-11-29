@@ -1,0 +1,63 @@
+name: Changelog preview SSR migration tests
+on:
+  pull_request:
+    paths:
+      - 'manifests/19-directus-postschema-script.yaml'
+      - 'manifests/19-directus-postschema-data-mutations.yaml'
+      - 'manifests/20-directus-deployment.yaml'
+      - 'tests/changelog-ssr/**'
+      - '.github/workflows/changelog-ssr-migration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: fixture-only
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - name: Extract and validate manifest scripts
+        run: |
+          python -m pip install --quiet pyyaml
+          python - <<'PY'
+          import pathlib,yaml
+          def read(path):
+              return yaml.safe_load(pathlib.Path(path).read_text())
+          m=read("manifests/19-directus-postschema-data-mutations.yaml")
+          s=m["data"]["directus-postschema-data-mutations.sh"]
+          pathlib.Path("/tmp/changelog-helper.sh").write_text(s)
+          pathlib.Path("/tmp/changelog-mutation.sql").write_text(s.split("<<'CHANGELOG_SQL'\n",1)[1].split("\nCHANGELOG_SQL",1)[0])
+          p=read("manifests/19-directus-postschema-script.yaml")
+          pathlib.Path("/tmp/postschema.sh").write_text(p["data"]["directus-postschema.sh"])
+          assert read("manifests/20-directus-deployment.yaml")["kind"]=="Deployment"
+          PY
+          sh -n /tmp/changelog-helper.sh
+          sh -n /tmp/postschema.sh
+      - name: Test PostgreSQL fixture and idempotence
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/changelog-ssr/fixture.sql
+          (echo 'SET search_path TO directus,public;'; cat /tmp/changelog-mutation.sql) > /tmp/changelog-run.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/changelog-ssr/verify.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/changelog-ssr/verify.sql
+      - name: Verify unexpected template rolls back all changes
+        run: |
+          psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; DELETE FROM cms_template_functions; UPDATE cms_content_templates SET html_template='unexpected' WHERE site_key='external' AND template_key='changelog-entries' AND release_channel='preview';"
+          if psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql; then echo 'Expected mutation to reject unexpected template'; exit 1; fi
+          test "$(psql -Atc "SELECT count(*) FROM directus.cms_template_functions")" = 0
