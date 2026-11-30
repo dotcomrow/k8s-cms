@@ -14,6 +14,20 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["directus"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    resourceNames: ["directus-full-backup"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -63,12 +77,7 @@ spec:
                   echo "[guard] Checking Directus pods for stuck CreateContainerError state..."
 
                   directus_status_lines="$(kubectl -n directus get pods -l app=directus \
-                    -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .status.containerStatuses[?(@.name=="directus")]}{.state.waiting.reason}{"|"}{.state.waiting.message}{"\\n"}{end}{end}')"
-
-                  if [ -z "${directus_status_lines}" ]; then
-                    echo "[guard] No Directus pod status lines returned; nothing to do."
-                    exit 0
-                  fi
+                    -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .status.containerStatuses[?(@.name=="directus")]}{.state.waiting.reason}{"|"}{.state.waiting.message}{end}{"\n"}{end}')"
 
                   deleted_any="false"
 
@@ -85,8 +94,75 @@ spec:
                   ${directus_status_lines}
                   EOF_STATUS_LINES
 
+                  echo "[guard] Checking for failed pods left behind by completed recovery..."
+
+                  available_replicas="$(kubectl -n directus get deployment directus \
+                    -o jsonpath='{.status.availableReplicas}' 2>/dev/null || true)"
+                  case "${available_replicas}" in
+                    ''|*[!0-9]*) available_replicas=0 ;;
+                  esac
+
+                  # A failed Directus pod is safe to remove only when its ReplicaSet is
+                  # superseded and the current Deployment still has an available replica.
+                  if [ "${available_replicas}" -gt 0 ]; then
+                    failed_directus_lines="$(kubectl -n directus get pods -l app=directus \
+                      --field-selector=status.phase=Failed \
+                      -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .metadata.ownerReferences[?(@.kind=="ReplicaSet")]}{.name}{end}{"\n"}{end}')"
+
+                    while IFS='|' read -r pod_name replica_set; do
+                      [ -z "${pod_name:-}" ] && continue
+                      [ -z "${replica_set:-}" ] && continue
+
+                      desired_replicas="$(kubectl -n directus get replicaset "${replica_set}" \
+                        -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
+                      if [ "${desired_replicas:-}" = "0" ]; then
+                        echo "[guard] Deleting failed pod ${pod_name}; superseded ReplicaSet ${replica_set} is scaled to zero."
+                        kubectl -n directus delete pod "${pod_name}" --wait=false --ignore-not-found
+                        deleted_any="true"
+                      fi
+                    done <<EOF_FAILED_DIRECTUS
+                  ${failed_directus_lines}
+                  EOF_FAILED_DIRECTUS
+                  else
+                    echo "[guard] Directus has no available replacement; preserving failed Directus pods for diagnosis."
+                  fi
+
+                  # Preserve failed backup pods while their Job still exists. If the Job
+                  # has already been removed, delete the orphan only after a newer backup
+                  # has succeeded so the latest failure remains visible and diagnosable.
+                  last_backup_success="$(kubectl -n directus get cronjob directus-full-backup \
+                    -o jsonpath='{.status.lastSuccessfulTime}' 2>/dev/null || true)"
+                  failed_backup_lines="$(kubectl -n directus get pods -l app=directus-full-backup \
+                    --field-selector=status.phase=Failed \
+                    -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .metadata.ownerReferences[?(@.kind=="Job")]}{.name}{end}{"|"}{.status.startTime}{"\n"}{end}')"
+
+                  while IFS='|' read -r pod_name owner_job failed_at; do
+                    [ -z "${pod_name:-}" ] && continue
+                    [ -z "${failed_at:-}" ] && continue
+
+                    if [ -n "${owner_job:-}" ]; then
+                      owning_job="$(kubectl -n directus get job "${owner_job}" --ignore-not-found -o name)"
+                      if [ -n "${owning_job}" ]; then
+                        echo "[guard] Preserving ${pod_name}; owning Job ${owner_job} is retained for diagnosis."
+                        continue
+                      fi
+                    fi
+
+                    if [ -n "${last_backup_success:-}" ] && awk \
+                      -v succeeded="${last_backup_success}" -v failed="${failed_at}" \
+                      'BEGIN { exit !(("x" succeeded) > ("x" failed)) }'; then
+                      echo "[guard] Deleting orphaned failed backup pod ${pod_name}; a newer backup succeeded at ${last_backup_success}."
+                      kubectl -n directus delete pod "${pod_name}" --wait=false --ignore-not-found
+                      deleted_any="true"
+                    else
+                      echo "[guard] Preserving ${pod_name}; no newer successful backup is recorded."
+                    fi
+                  done <<EOF_FAILED_BACKUPS
+                  ${failed_backup_lines}
+                  EOF_FAILED_BACKUPS
+
                   if [ "${deleted_any}" = "true" ]; then
                     echo "[guard] Self-heal action completed."
                   else
-                    echo "[guard] No stuck Directus pods found."
+                    echo "[guard] No actionable Directus or backup pods found."
                   fi
