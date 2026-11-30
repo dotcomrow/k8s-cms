@@ -730,3 +730,93 @@ data:
       )"
       _psql_yb_retry "${changelog_sql}" "bind external preview Changelog SSR" 12
     }
+
+    run_participation_preview_bundle_mutation() {
+      participation_bundle_sql="$(cat <<'PARTICIPATION_BUNDLE_SQL'
+    DO $participation_bundle$
+    DECLARE
+      expected_slugs text[] := ARRAY['waitlist','subscribe','feedback','contact'];
+      old_version constant text := 'sha-6b53a2371791';
+      new_version constant text := 'sha-71903aefc419';
+      registry_base constant text := 'https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/';
+      target_count integer;
+      invalid_count integer;
+    BEGIN
+      IF to_regclass('directus.cms_pages') IS NULL
+         OR to_regclass('directus.cms_page_blocks') IS NULL
+         OR to_regclass('directus.cms_block_module') IS NULL THEN
+        RAISE EXCEPTION 'Participation preview bundle: required CMS tables are missing';
+      END IF;
+
+      SELECT count(*), count(*) FILTER (
+        WHERE bm.status IS DISTINCT FROM 'published'
+           OR bm.module_key IS DISTINCT FROM 'mfe-generic-remote'
+           OR jsonb_typeof(bm.props_json) IS DISTINCT FROM 'object'
+           OR bm.props_json->>'registryKey' IS DISTINCT FROM 'mfe-participate'
+           OR bm.props_json->>'channel' IS DISTINCT FROM 'preview'
+           OR bm.props_json#>>'{input,experience}' IS DISTINCT FROM p.slug
+           OR bm.props_json->>'version' NOT IN (old_version, new_version)
+           OR bm.props_json->>'manifestUrl' NOT IN (
+                registry_base || old_version || '/manifest.json',
+                registry_base || new_version || '/manifest.json'
+              )
+      )
+        INTO target_count, invalid_count
+        FROM cms_pages p
+        JOIN cms_page_blocks pb
+          ON pb.page_id=p.id
+         AND pb.collection='cms_block_module'
+        JOIN cms_block_module bm ON pb.item=bm.id::text
+       WHERE p.site_key='external'
+         AND p.release_channel='preview'
+         AND p.slug=ANY(expected_slugs);
+
+      IF target_count IS DISTINCT FROM 4 THEN
+        RAISE EXCEPTION 'Participation preview bundle: expected 4 target blocks, found %', target_count;
+      END IF;
+      IF invalid_count <> 0 THEN
+        RAISE EXCEPTION 'Participation preview bundle: % target blocks differ from the approved contract', invalid_count;
+      END IF;
+
+      UPDATE cms_block_module bm
+         SET props_json=jsonb_set(
+               jsonb_set(bm.props_json, '{version}', to_jsonb(new_version), false),
+               '{manifestUrl}',
+               to_jsonb(registry_base || new_version || '/manifest.json'),
+               false
+             ),
+             date_updated=now()
+        FROM cms_page_blocks pb
+        JOIN cms_pages p ON p.id=pb.page_id
+       WHERE pb.collection='cms_block_module'
+         AND pb.item=bm.id::text
+         AND p.site_key='external'
+         AND p.release_channel='preview'
+         AND p.slug=ANY(expected_slugs)
+         AND bm.props_json->>'version'=old_version
+         AND bm.props_json->>'manifestUrl'=registry_base || old_version || '/manifest.json';
+
+      SELECT count(*)
+        INTO invalid_count
+        FROM cms_pages p
+        JOIN cms_page_blocks pb
+          ON pb.page_id=p.id
+         AND pb.collection='cms_block_module'
+        JOIN cms_block_module bm ON pb.item=bm.id::text
+       WHERE p.site_key='external'
+         AND p.release_channel='preview'
+         AND p.slug=ANY(expected_slugs)
+         AND (bm.props_json->>'version' IS DISTINCT FROM new_version
+           OR bm.props_json->>'manifestUrl' IS DISTINCT FROM registry_base || new_version || '/manifest.json');
+
+      IF invalid_count <> 0 THEN
+        RAISE EXCEPTION 'Participation preview bundle: % target blocks did not reconcile', invalid_count;
+      END IF;
+
+      RAISE NOTICE 'Participation preview bundle: reconciled 4 external preview blocks to %', new_version;
+    END
+    $participation_bundle$;
+    PARTICIPATION_BUNDLE_SQL
+      )"
+      _psql_yb_retry "${participation_bundle_sql}" "reconcile external preview participation bundle" 12
+    }

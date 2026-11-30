@@ -13264,6 +13264,15 @@ data:
       fi
     fi
 
+    # Keep the four external preview participation pages on the exact reviewed
+    # preview-channel bundle. The helper refuses unexpected records and changes
+    # only version and manifestUrl inside each module block's existing props.
+    if command -v run_participation_preview_bundle_mutation >/dev/null 2>&1; then
+      if ! run_participation_preview_bundle_mutation; then
+        echo "WARNING: Participation preview bundle not reconciled; inspect targeted migration logs."
+      fi
+    fi
+
     RECON_DURATION_MS=$(( ($(date +%s) - RECON_STARTED_EPOCH) * 1000 ))
     psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
       "SET search_path TO directus, public; \
