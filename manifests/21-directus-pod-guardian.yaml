@@ -105,19 +105,27 @@ spec:
                   # A failed Directus pod is safe to remove only when its ReplicaSet is
                   # superseded and the current Deployment still has an available replica.
                   if [ "${available_replicas}" -gt 0 ]; then
+                    now_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
                     failed_directus_lines="$(kubectl -n directus get pods -l app=directus \
                       --field-selector=status.phase=Failed \
-                      -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .metadata.ownerReferences[?(@.kind=="ReplicaSet")]}{.name}{end}{"\n"}{end}')"
+                      -o jsonpath='{range .items[*]}{.metadata.name}{"|"}{range .metadata.ownerReferences[?(@.kind=="ReplicaSet")]}{.name}{end}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}')"
 
-                    while IFS='|' read -r pod_name replica_set; do
+                    while IFS='|' read -r pod_name replica_set deletion_deadline; do
                       [ -z "${pod_name:-}" ] && continue
                       [ -z "${replica_set:-}" ] && continue
 
                       desired_replicas="$(kubectl -n directus get replicaset "${replica_set}" \
                         -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
                       if [ "${desired_replicas:-}" = "0" ]; then
-                        echo "[guard] Deleting failed pod ${pod_name}; superseded ReplicaSet ${replica_set} is scaled to zero."
-                        kubectl -n directus delete pod "${pod_name}" --wait=false --ignore-not-found
+                        if [ -n "${deletion_deadline:-}" ] && awk \
+                          -v deadline="${deletion_deadline}" -v now="${now_utc}" \
+                          'BEGIN { exit !(("x" deadline) < ("x" now)) }'; then
+                          echo "[guard] Removing terminal pod ${pod_name}; its deletion grace period expired at ${deletion_deadline}."
+                          kubectl -n directus delete pod "${pod_name}" --wait=false --ignore-not-found --force --grace-period=0
+                        else
+                          echo "[guard] Deleting failed pod ${pod_name}; superseded ReplicaSet ${replica_set} is scaled to zero."
+                          kubectl -n directus delete pod "${pod_name}" --wait=false --ignore-not-found
+                        fi
                         deleted_any="true"
                       fi
                     done <<EOF_FAILED_DIRECTUS
