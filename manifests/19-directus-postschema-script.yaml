@@ -10693,6 +10693,12 @@ data:
       else
         echo "⚠️ Could not reconcile all record-editor metadata after retries; it will retry on the next postschema run."
       fi
+      if ! _psql_yb_retry "UPDATE directus.directus_fields \
+        SET readonly=false, hidden=false, interface='datetime', display='datetime', width='half' \
+        WHERE collection='cms_products' AND field='published_at';" "restore editable CMS product publication timestamp" 12; then
+        echo "❌ Could not restore editable cms_products.published_at field metadata."
+        exit 1
+      fi
       set -e
     else
       echo "  └─ directus_fields metadata table not found; skipping layout/theme/slot/module UX config"
