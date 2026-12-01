@@ -556,6 +556,7 @@ data:
            ('cms_theme_packages'), \
            ('cms_modules'), \
            ('cms_apps'), \
+           ('cms_products'), \
            ('platform_organizations'), \
            ('platform_apps'), \
            ('platform_app_operations'), \
@@ -661,6 +662,17 @@ data:
              ('cms_apps','app_key'), \
              ('cms_apps','display_name'), \
              ('cms_apps','status'), \
+             ('cms_products','app_id'), \
+             ('cms_products','status'), \
+             ('cms_products','slug'), \
+             ('cms_products','name'), \
+             ('cms_products','lifecycle_stage'), \
+             ('cms_products','progress_percent'), \
+             ('cms_products','featured'), \
+             ('cms_products','currently_building'), \
+             ('cms_products','site_key'), \
+             ('cms_products','release_channel'), \
+             ('cms_products','refresh_target'), \
              ('platform_organizations','organization_key'), \
              ('platform_organizations','name'), \
              ('platform_apps','cms_app_id'), \
@@ -3307,6 +3319,101 @@ data:
        END \
        \$\$;"
 
+    # Structured public product catalog consumed by external homepage and
+    # products-page resolver functions. Page copy and presentation remain in
+    # Directus page blocks/templates; product records live here once authored.
+    echo "🧱 Ensuring CMS product catalog exists..."
+    if ! _psql_yb_retry "SET search_path TO directus, public; \
+      CREATE TABLE IF NOT EXISTS cms_products ( \
+        id UUID PRIMARY KEY, \
+        app_id UUID NOT NULL, \
+        status TEXT NOT NULL DEFAULT 'draft', \
+        slug TEXT NOT NULL, \
+        name TEXT NOT NULL, \
+        short_description TEXT NULL, \
+        description TEXT NULL, \
+        lifecycle_stage TEXT NOT NULL DEFAULT 'concept', \
+        progress_percent INTEGER NOT NULL DEFAULT 0 CHECK (progress_percent BETWEEN 0 AND 100), \
+        featured BOOLEAN NOT NULL DEFAULT false, \
+        currently_building BOOLEAN NOT NULL DEFAULT false, \
+        card_image UUID NULL, \
+        card_image_alt TEXT NULL, \
+        public_href TEXT NULL, \
+        sort INTEGER NULL, \
+        site_key TEXT NOT NULL DEFAULT 'external', \
+        release_channel TEXT NOT NULL DEFAULT 'preview', \
+        refresh_target TEXT NOT NULL DEFAULT 'both', \
+        published_at TIMESTAMPTZ NULL, \
+        seo_title TEXT NULL, \
+        seo_description TEXT NULL, \
+        date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
+        date_updated TIMESTAMPTZ NULL \
+      ); \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS app_id UUID; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS status TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS slug TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS name TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS short_description TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS description TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS lifecycle_stage TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS progress_percent INTEGER; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS featured BOOLEAN; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS currently_building BOOLEAN; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image UUID; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image_alt TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS public_href TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS sort INTEGER; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS site_key TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS release_channel TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS refresh_target TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS seo_title TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS seo_description TEXT; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS date_created TIMESTAMPTZ; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS date_updated TIMESTAMPTZ; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN status SET DEFAULT 'draft'; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN lifecycle_stage SET DEFAULT 'concept'; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN progress_percent SET DEFAULT 0; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN featured SET DEFAULT false; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN currently_building SET DEFAULT false; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN site_key SET DEFAULT 'external'; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN release_channel SET DEFAULT 'preview'; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN refresh_target SET DEFAULT 'both'; \
+      ALTER TABLE IF EXISTS cms_products ALTER COLUMN date_created SET DEFAULT now(); \
+      UPDATE cms_products SET status='draft' WHERE status IS NULL OR BTRIM(status)=''; \
+      UPDATE cms_products SET lifecycle_stage='concept' WHERE lifecycle_stage IS NULL OR BTRIM(lifecycle_stage)=''; \
+      UPDATE cms_products SET progress_percent=0 WHERE progress_percent IS NULL; \
+      UPDATE cms_products SET featured=false WHERE featured IS NULL; \
+      UPDATE cms_products SET currently_building=false WHERE currently_building IS NULL; \
+      UPDATE cms_products SET site_key='external' WHERE site_key IS NULL OR BTRIM(site_key)=''; \
+      UPDATE cms_products SET release_channel='preview' WHERE release_channel IS NULL OR BTRIM(release_channel)=''; \
+      UPDATE cms_products SET refresh_target='both' WHERE refresh_target IS NULL OR BTRIM(refresh_target)=''; \
+      UPDATE cms_products SET date_created=now() WHERE date_created IS NULL; \
+      CREATE UNIQUE INDEX IF NOT EXISTS cms_products_scope_slug_unique \
+        ON cms_products (app_id, site_key, release_channel, slug) \
+        WHERE app_id IS NOT NULL AND slug IS NOT NULL AND BTRIM(slug) <> ''; \
+      CREATE INDEX IF NOT EXISTS cms_products_public_list_idx \
+        ON cms_products (app_id, site_key, release_channel, status, featured, sort); \
+      CREATE INDEX IF NOT EXISTS cms_products_currently_building_idx \
+        ON cms_products (app_id, site_key, release_channel, status, currently_building, sort); \
+      DO \$\$ \
+      BEGIN \
+        IF to_regclass('directus.cms_apps') IS NOT NULL \
+           AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='cms_products_app_id_fkey' AND conrelid='directus.cms_products'::regclass) \
+           AND NOT EXISTS (SELECT 1 FROM cms_products p WHERE p.app_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cms_apps a WHERE a.id=p.app_id)) THEN \
+          ALTER TABLE cms_products ADD CONSTRAINT cms_products_app_id_fkey FOREIGN KEY (app_id) REFERENCES cms_apps(id) ON DELETE RESTRICT; \
+        END IF; \
+        IF to_regclass('directus.directus_files') IS NOT NULL \
+           AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='cms_products_card_image_fkey' AND conrelid='directus.cms_products'::regclass) \
+           AND NOT EXISTS (SELECT 1 FROM cms_products p WHERE p.card_image IS NOT NULL AND NOT EXISTS (SELECT 1 FROM directus_files f WHERE f.id=p.card_image)) THEN \
+          ALTER TABLE cms_products ADD CONSTRAINT cms_products_card_image_fkey FOREIGN KEY (card_image) REFERENCES directus_files(id) ON DELETE SET NULL; \
+        END IF; \
+      END \
+      \$\$;" "ensure CMS product catalog" 24; then
+      echo "❌ Could not reconcile CMS product catalog after retries."
+      exit 1
+    fi
+
     echo "🧭 Ensuring platform organization/app relation metadata..."
     psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
       "SET search_path TO directus, public; \
@@ -3517,6 +3624,7 @@ data:
 
       _upsert_collection_meta "cms_apps" "web_asset" "Logical applications that own CMS pages across internal and external site boundaries." "{{display_name}} ({{app_key}})"
       _upsert_collection_meta "cms_app_sites" "settings" "Site-specific shell settings for a logical CMS application. One row controls every page in an app and site-key scope." "{{app_id}} | {{site_key}}"
+      _upsert_collection_meta "cms_products" "inventory_2" "Structured public product catalog used by external homepage and Products page live-data functions." "{{name}} | {{lifecycle_stage}} | {{release_channel}}"
       _upsert_collection_meta "platform_organizations" "corporate_fare" "Platform organizations used by the internal Organization Management page." "{{name}}"
       _upsert_collection_meta "platform_apps" "apps" "Deployments for logical CMS applications. Each deployment represents one internal or external site boundary." "{{display_name}} | {{keycloak_realm}} | {{deployment_status}}"
       _upsert_collection_meta "platform_app_operations" "history" "Create, update, redeploy, and destroy operation history for platform apps." "{{operation_type}} | {{status}} | {{date_created}}"
@@ -3527,6 +3635,50 @@ data:
       _upsert_collection_meta "platform_email_validation_subscriptions" "mark_email_unread" "Durable listeners that map CRM email-validation events to records that must be updated." "{{email}} | {{status}} | {{date_created}}"
       _upsert_collection_meta "platform_notification_templates" "mark_email_read" "Reusable notification templates resolved by the platform notification service from notification keys and parameters." "{{notification_key}} | {{status}} | {{locale}}"
       _upsert_collection_meta "platform_notification_template_assets" "attachment" "Images, stylesheets, and other reusable assets associated with platform notification templates." "{{asset_key}} | {{asset_type}} | {{status}}"
+
+      if ! _psql_yb_retry "DO \$\$
+        BEGIN
+          IF to_regclass('directus.directus_relations') IS NULL
+             OR to_regclass('directus.cms_products') IS NULL THEN
+            RETURN;
+          END IF;
+
+          IF EXISTS (
+            SELECT 1 FROM directus.directus_relations
+             WHERE many_collection='cms_products' AND many_field='app_id'
+          ) THEN
+            UPDATE directus.directus_relations
+               SET one_collection='cms_apps', one_field=NULL
+             WHERE many_collection='cms_products' AND many_field='app_id';
+          ELSE
+            BEGIN
+              INSERT INTO directus.directus_relations
+                (many_collection, many_field, one_collection, one_field)
+              VALUES ('cms_products', 'app_id', 'cms_apps', NULL);
+            EXCEPTION WHEN unique_violation THEN NULL;
+            END;
+          END IF;
+
+          IF EXISTS (
+            SELECT 1 FROM directus.directus_relations
+             WHERE many_collection='cms_products' AND many_field='card_image'
+          ) THEN
+            UPDATE directus.directus_relations
+               SET one_collection='directus_files', one_field=NULL
+             WHERE many_collection='cms_products' AND many_field='card_image';
+          ELSE
+            BEGIN
+              INSERT INTO directus.directus_relations
+                (many_collection, many_field, one_collection, one_field)
+              VALUES ('cms_products', 'card_image', 'directus_files', NULL);
+            EXCEPTION WHEN unique_violation THEN NULL;
+            END;
+          END IF;
+        END
+        \$\$;" "reconcile CMS product catalog relations" 12; then
+        echo "❌ Could not reconcile CMS product catalog relation metadata."
+        exit 1
+      fi
 
       if _dc_has_col "display_template"; then
         block_display_template='{{template_scope}}/{{template_group_key}} | {{group_tag}} | {{collection}} -> {{slot}} | #{{sort}}'
@@ -7218,6 +7370,7 @@ data:
       platform_operation_type_choices_json="$(jq -nc '[{"text":"Create","value":"create","foreground":"#065F46","background":"#D1FAE5"},{"text":"Update","value":"update","foreground":"#1D4ED8","background":"#DBEAFE"},{"text":"Redeploy","value":"redeploy","foreground":"#6D28D9","background":"#EDE9FE"},{"text":"Delete","value":"delete","foreground":"#991B1B","background":"#FEE2E2"},{"text":"Destroy","value":"destroy","foreground":"#92400E","background":"#FEF3C7"}]')"
       platform_operation_status_choices_json="$(jq -nc '[{"text":"Queued","value":"queued","foreground":"#1D4ED8","background":"#DBEAFE"},{"text":"Running","value":"running","foreground":"#6D28D9","background":"#EDE9FE"},{"text":"Succeeded","value":"succeeded","foreground":"#065F46","background":"#D1FAE5"},{"text":"Failed","value":"failed","foreground":"#991B1B","background":"#FEE2E2"},{"text":"Canceled","value":"canceled","foreground":"#4B5563","background":"#F3F4F6"}]')"
       platform_notification_template_status_choices_json="$(jq -nc '[{"text":"Draft","value":"draft","foreground":"#4B5563","background":"#F3F4F6"},{"text":"Published","value":"published","foreground":"#065F46","background":"#D1FAE5"},{"text":"Active","value":"active","foreground":"#1D4ED8","background":"#DBEAFE"},{"text":"Archived","value":"archived","foreground":"#991B1B","background":"#FEE2E2"}]')"
+      cms_product_lifecycle_stage_choices_json="$(jq -nc '[{"text":"Concept","value":"concept","foreground":"#4B5563","background":"#F3F4F6"},{"text":"Building","value":"building","foreground":"#1D4ED8","background":"#DBEAFE"},{"text":"Beta","value":"beta","foreground":"#6D28D9","background":"#EDE9FE"},{"text":"Available","value":"available","foreground":"#065F46","background":"#D1FAE5"},{"text":"Paused","value":"paused","foreground":"#92400E","background":"#FEF3C7"},{"text":"Retired","value":"retired","foreground":"#991B1B","background":"#FEE2E2"}]')"
       platform_org_status_options_json="$(jq -nc --argjson choices "${platform_org_status_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
       platform_app_status_options_json="$(jq -nc --argjson choices "${platform_app_status_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
       platform_deployment_status_options_json="$(jq -nc --argjson choices "${platform_deployment_status_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
@@ -7227,6 +7380,9 @@ data:
       platform_operation_type_options_json="$(jq -nc --argjson choices "${platform_operation_type_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
       platform_operation_status_options_json="$(jq -nc --argjson choices "${platform_operation_status_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
       platform_notification_template_status_options_json="$(jq -nc --argjson choices "${platform_notification_template_status_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
+      cms_product_lifecycle_stage_options_json="$(jq -nc --argjson choices "${cms_product_lifecycle_stage_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
+      cms_product_lifecycle_stage_display_options_json="$(jq -nc --argjson choices "${cms_product_lifecycle_stage_choices_json}" '{choices:$choices}')"
+      cms_product_progress_options_json="$(jq -nc '{min:0,max:100,step:1}')"
       platform_org_relation_options_json="$(jq -nc '{template:"{{name}} ({{organization_key}})",enableCreate:true,enableSelect:true,enableLink:true}')"
       cms_app_relation_options_json="$(jq -nc '{template:"{{display_name}} ({{app_key}})",enableCreate:true,enableSelect:true,enableLink:true}')"
       cms_page_app_relation_options_json="$(jq -nc '{template:"{{display_name}} ({{app_key}})",enableCreate:false,enableSelect:true,enableLink:false}')"
@@ -7243,6 +7399,22 @@ data:
       platform_settings_note_sql="$(printf '%s' 'Non-secret organization settings for the future deployment control plane.' | sed "s/'/''/g")"
       cms_app_key_note_sql="$(printf '%s' 'Stable logical application key shared by its internal and external deployments.' | sed "s/'/''/g")"
       cms_app_name_note_sql="$(printf '%s' 'Human-readable logical application name shown when assigning pages and deployments.' | sed "s/'/''/g")"
+      cms_product_app_note_sql="$(printf '%s' 'Logical CMS application that owns this public product record.' | sed "s/'/''/g")"
+      cms_product_status_note_sql="$(printf '%s' 'Publishing state. Only published records are eligible for the public catalog.' | sed "s/'/''/g")"
+      cms_product_slug_note_sql="$(printf '%s' 'Stable product route slug within the application, site, and release channel.' | sed "s/'/''/g")"
+      cms_product_name_note_sql="$(printf '%s' 'Public product name shown on homepage and Products page.' | sed "s/'/''/g")"
+      cms_product_short_description_note_sql="$(printf '%s' 'Short public summary used on product cards.' | sed "s/'/''/g")"
+      cms_product_description_note_sql="$(printf '%s' 'Full public product description for product listings and future detail pages.' | sed "s/'/''/g")"
+      cms_product_lifecycle_stage_note_sql="$(printf '%s' 'Public product lifecycle stage; this is editorial state, not deployment health.' | sed "s/'/''/g")"
+      cms_product_progress_note_sql="$(printf '%s' 'Editorial progress percentage from 0 through 100.' | sed "s/'/''/g")"
+      cms_product_featured_note_sql="$(printf '%s' 'Include this published product in homepage featured-product results.' | sed "s/'/''/g")"
+      cms_product_currently_building_note_sql="$(printf '%s' 'Use this product as a candidate for the homepage Currently Building section.' | sed "s/'/''/g")"
+      cms_product_card_image_alt_note_sql="$(printf '%s' 'Accessible description for the selected product card image.' | sed "s/'/''/g")"
+      cms_product_public_href_note_sql="$(printf '%s' 'Public site path or absolute URL opened from product cards.' | sed "s/'/''/g")"
+      cms_product_scope_note_sql="$(printf '%s' 'Content scope used by the resolver and shell. External is the expected public catalog boundary.' | sed "s/'/''/g")"
+      cms_product_refresh_target_note_sql="$(printf '%s' 'Preview, production, or both cache targets refreshed after this record changes.' | sed "s/'/''/g")"
+      cms_product_published_at_note_sql="$(printf '%s' 'Optional public publication timestamp used for catalog ordering.' | sed "s/'/''/g")"
+      cms_product_seo_note_sql="$(printf '%s' 'Optional product-specific search metadata for future detail pages.' | sed "s/'/''/g")"
       platform_app_org_note_sql="$(printf '%s' 'Required owning organization. The app domain is inherited from this organization.' | sed "s/'/''/g")"
       platform_app_cms_app_note_sql="$(printf '%s' 'Logical CMS application served by this internal or external deployment.' | sed "s/'/''/g")"
       platform_app_key_note_sql="$(printf '%s' 'Stable app slug. This should match the deployment/resource prefix.' | sed "s/'/''/g")"
@@ -9875,6 +10047,25 @@ data:
       _upsert_platform_m2o_field_meta "cms_app_sites" "app_id" 1 "${cms_app_site_app_note_sql}" "${cms_app_relation_options_json}" true
       _upsert_content_item_field_meta "site_key" "select-dropdown" "half" 2 "${cms_app_site_key_note_sql}" "${site_key_options_json}" true false "cms_app_sites" "" false "Site Key"
       _upsert_content_item_field_meta "profile_preferences_enabled" "boolean" "half" 3 "${profile_preferences_enabled_note_sql}" "" true false "cms_app_sites" "" false "Show Preferences in Profile Menu"
+      _upsert_platform_m2o_field_meta "cms_products" "app_id" 1 "${cms_product_app_note_sql}" "${cms_page_app_relation_options_json}" true
+      _upsert_select_dropdown_field_meta "cms_products" "status" 2 "half" "${cms_product_status_note_sql}" "${status_options_json}" "${status_display_options_json}" true false
+      _upsert_content_item_field_meta "slug" "input" "half" 3 "${cms_product_slug_note_sql}" "" true false "cms_products"
+      _upsert_content_item_field_meta "name" "input" "half" 4 "${cms_product_name_note_sql}" "" true false "cms_products"
+      _upsert_content_item_field_meta "short_description" "input-multiline" "full" 5 "${cms_product_short_description_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "description" "input-multiline" "full" 6 "${cms_product_description_note_sql}" "" false false "cms_products"
+      _upsert_select_dropdown_field_meta "cms_products" "lifecycle_stage" 7 "half" "${cms_product_lifecycle_stage_note_sql}" "${cms_product_lifecycle_stage_options_json}" "${cms_product_lifecycle_stage_display_options_json}" true false
+      _upsert_content_item_field_meta "progress_percent" "input" "half" 8 "${cms_product_progress_note_sql}" "${cms_product_progress_options_json}" true false "cms_products"
+      _upsert_content_item_field_meta "featured" "boolean" "half" 9 "${cms_product_featured_note_sql}" "" true false "cms_products"
+      _upsert_content_item_field_meta "currently_building" "boolean" "half" 10 "${cms_product_currently_building_note_sql}" "" true false "cms_products"
+      _upsert_content_item_field_meta "card_image_alt" "input" "full" 12 "${cms_product_card_image_alt_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "public_href" "input" "full" 13 "${cms_product_public_href_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "sort" "input" "half" 14 "" "" false false "cms_products"
+      _upsert_select_dropdown_field_meta "cms_products" "site_key" 15 "half" "${cms_product_scope_note_sql}" "${site_key_options_json}" "${site_key_display_options_json}" true false
+      _upsert_select_dropdown_field_meta "cms_products" "release_channel" 16 "half" "${release_channel_note_sql}" "${release_channel_options_json}" "${release_channel_display_options_json}" true false
+      _upsert_select_dropdown_field_meta "cms_products" "refresh_target" 17 "half" "${cms_product_refresh_target_note_sql}" "${layout_template_refresh_target_options_json}" "${layout_template_refresh_target_display_options_json}" true false
+      _upsert_content_item_field_meta "published_at" "datetime" "half" 18 "${cms_product_published_at_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "seo_title" "input" "full" 19 "${cms_product_seo_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "seo_description" "input-multiline" "full" 20 "${cms_product_seo_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "organization_key" "input" "half" 1 "${platform_org_key_note_sql}" "" true false "platform_organizations"
       _upsert_content_item_field_meta "name" "input" "half" 2 "${platform_org_name_note_sql}" "" true false "platform_organizations"
       _upsert_content_item_field_meta "status" "select-dropdown" "half" 3 "${status_note_sql}" "${platform_org_status_options_json}" true false "platform_organizations"
@@ -9975,6 +10166,9 @@ data:
       _upsert_hidden_internal_field_meta_dynamic "cms_app_sites" "id" 90
       _upsert_hidden_internal_field_meta_dynamic "cms_app_sites" "date_created" 91
       _upsert_hidden_internal_field_meta_dynamic "cms_app_sites" "date_updated" 92
+      _upsert_hidden_internal_field_meta_dynamic "cms_products" "id" 90
+      _upsert_hidden_internal_field_meta_dynamic "cms_products" "date_created" 91
+      _upsert_hidden_internal_field_meta_dynamic "cms_products" "date_updated" 92
       _upsert_hidden_internal_field_meta_dynamic "platform_organizations" "id" 90
       _upsert_hidden_internal_field_meta_dynamic "platform_organizations" "date_created" 91
       _upsert_hidden_internal_field_meta_dynamic "platform_organizations" "date_updated" 92
@@ -12092,7 +12286,7 @@ data:
               refresh_targets_json="[]"
             fi
     
-            refresh_collections_json='["cms_pages","cms_app_sites","cms_page_blocks","cms_block_rich_text","cms_block_hero","cms_block_module","cms_block_template_ref","cms_block_content_ref","cms_content_templates","cms_content_items","cms_content_item_translations","cms_template_functions","cms_modules","cms_layout_templates","cms_layout_template_slots","cms_theme_packages"]'
+            refresh_collections_json='["cms_pages","cms_app_sites","cms_products","cms_page_blocks","cms_block_rich_text","cms_block_hero","cms_block_module","cms_block_template_ref","cms_block_content_ref","cms_content_templates","cms_content_items","cms_content_item_translations","cms_template_functions","cms_modules","cms_layout_templates","cms_layout_template_slots","cms_theme_packages"]'
             manual_refresh_collections_json='["cms_pages"]'
             targets_count="$(printf '%s' "${refresh_targets_json}" | jq -r 'length' 2>/dev/null || echo 0)"
             if [ "${targets_count:-0}" = "0" ]; then
