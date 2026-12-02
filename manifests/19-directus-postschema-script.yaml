@@ -670,7 +670,7 @@ data:
              ('cms_products','progress_percent'), \
              ('cms_products','featured'), \
              ('cms_products','currently_building'), \
-             ('cms_products','card_image_url'), \
+             ('cms_products','card_image'), \
              ('cms_products','site_key'), \
              ('cms_products','release_channel'), \
              ('cms_products','refresh_target'), \
@@ -3338,7 +3338,6 @@ data:
         featured BOOLEAN NOT NULL DEFAULT false, \
         currently_building BOOLEAN NOT NULL DEFAULT false, \
         card_image UUID NULL, \
-        card_image_url TEXT NULL, \
         card_image_alt TEXT NULL, \
         public_href TEXT NULL, \
         sort INTEGER NULL, \
@@ -3362,7 +3361,6 @@ data:
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS featured BOOLEAN; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS currently_building BOOLEAN; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image UUID; \
-      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image_url TEXT; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image_alt TEXT; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS public_href TEXT; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS sort INTEGER; \
@@ -3400,6 +3398,8 @@ data:
       CREATE INDEX IF NOT EXISTS cms_products_currently_building_idx \
         ON cms_products (app_id, site_key, release_channel, status, currently_building, sort); \
       DO \$\$ \
+      DECLARE \
+        legacy_url_without_image_count INTEGER := 0; \
       BEGIN \
         IF to_regclass('directus.cms_apps') IS NOT NULL \
            AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='cms_products_app_id_fkey' AND conrelid='directus.cms_products'::regclass) \
@@ -3410,6 +3410,17 @@ data:
            AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='cms_products_card_image_fkey' AND conrelid='directus.cms_products'::regclass) \
            AND NOT EXISTS (SELECT 1 FROM cms_products p WHERE p.card_image IS NOT NULL AND NOT EXISTS (SELECT 1 FROM directus_files f WHERE f.id=p.card_image)) THEN \
           ALTER TABLE cms_products ADD CONSTRAINT cms_products_card_image_fkey FOREIGN KEY (card_image) REFERENCES directus_files(id) ON DELETE SET NULL; \
+        END IF; \
+        IF EXISTS ( \
+          SELECT 1 FROM information_schema.columns \
+          WHERE table_schema='directus' AND table_name='cms_products' AND column_name='card_image_url' \
+        ) THEN \
+          EXECUTE 'SELECT count(*) FROM directus.cms_products WHERE NULLIF(BTRIM(card_image_url), '''') IS NOT NULL AND card_image IS NULL' \
+            INTO legacy_url_without_image_count; \
+          IF legacy_url_without_image_count > 0 THEN \
+            RAISE EXCEPTION 'CMS product image migration: % external image URL(s) still lack a Directus card_image', legacy_url_without_image_count; \
+          END IF; \
+          EXECUTE 'UPDATE directus.cms_products SET card_image_url=NULL WHERE NULLIF(BTRIM(card_image_url), '''') IS NOT NULL'; \
         END IF; \
       END \
       \$\$;" "ensure CMS product catalog" 24; then
@@ -7412,7 +7423,8 @@ data:
       cms_product_progress_note_sql="$(printf '%s' 'Editorial progress percentage from 0 through 100.' | sed "s/'/''/g")"
       cms_product_featured_note_sql="$(printf '%s' 'Include this published product in homepage featured-product results.' | sed "s/'/''/g")"
       cms_product_currently_building_note_sql="$(printf '%s' 'Use this product as a candidate for the homepage Currently Building section.' | sed "s/'/''/g")"
-      cms_product_card_image_url_note_sql="$(printf '%s' 'Optional HTTPS image URL fallback. A selected Directus card image takes precedence.' | sed "s/'/''/g")"
+      cms_product_card_image_note_sql="$(printf '%s' 'Optional Directus-managed product card image. Upload or select an image from the Directus file library.' | sed "s/'/''/g")"
+      cms_product_card_image_url_note_sql="$(printf '%s' 'Retired legacy field. External product image URLs are ignored; use Card Image.' | sed "s/'/''/g")"
       cms_product_card_image_alt_note_sql="$(printf '%s' 'Accessible description for the selected product card image.' | sed "s/'/''/g")"
       cms_product_public_href_note_sql="$(printf '%s' 'Public site path or absolute URL opened from product cards.' | sed "s/'/''/g")"
       cms_product_scope_note_sql="$(printf '%s' 'Content scope used by the resolver and shell. External is the expected public catalog boundary.' | sed "s/'/''/g")"
@@ -10061,16 +10073,17 @@ data:
       _upsert_content_item_field_meta "progress_percent" "input" "half" 8 "${cms_product_progress_note_sql}" "${cms_product_progress_options_json}" true false "cms_products"
       _upsert_content_item_field_meta "featured" "boolean" "half" 9 "${cms_product_featured_note_sql}" "" true false "cms_products"
       _upsert_content_item_field_meta "currently_building" "boolean" "half" 10 "${cms_product_currently_building_note_sql}" "" true false "cms_products"
-      _upsert_content_item_field_meta "card_image_url" "input" "full" 11 "${cms_product_card_image_url_note_sql}" "" false false "cms_products"
-      _upsert_content_item_field_meta "card_image_alt" "input" "full" 12 "${cms_product_card_image_alt_note_sql}" "" false false "cms_products"
-      _upsert_content_item_field_meta "public_href" "input" "full" 13 "${cms_product_public_href_note_sql}" "" false false "cms_products"
-      _upsert_content_item_field_meta "sort" "input" "half" 14 "" "" false false "cms_products"
-      _upsert_select_dropdown_field_meta "cms_products" "site_key" 15 "half" "${cms_product_scope_note_sql}" "${site_key_options_json}" "${site_key_display_options_json}" true false
-      _upsert_select_dropdown_field_meta "cms_products" "release_channel" 16 "half" "${release_channel_note_sql}" "${release_channel_options_json}" "${release_channel_display_options_json}" true false
-      _upsert_select_dropdown_field_meta "cms_products" "refresh_target" 17 "half" "${cms_product_refresh_target_note_sql}" "${layout_template_refresh_target_options_json}" "${layout_template_refresh_target_display_options_json}" true false
-      _upsert_content_item_field_meta "published_at" "datetime" "half" 18 "${cms_product_published_at_note_sql}" "" false false "cms_products"
-      _upsert_content_item_field_meta "seo_title" "input" "full" 19 "${cms_product_seo_note_sql}" "" false false "cms_products"
-      _upsert_content_item_field_meta "seo_description" "input-multiline" "full" 20 "${cms_product_seo_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "card_image" "file" "full" 11 "${cms_product_card_image_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "card_image_url" "input" "full" 12 "${cms_product_card_image_url_note_sql}" "" false true "cms_products" "" true "Retired Card Image URL"
+      _upsert_content_item_field_meta "card_image_alt" "input" "full" 13 "${cms_product_card_image_alt_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "public_href" "input" "full" 14 "${cms_product_public_href_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "sort" "input" "half" 15 "" "" false false "cms_products"
+      _upsert_select_dropdown_field_meta "cms_products" "site_key" 16 "half" "${cms_product_scope_note_sql}" "${site_key_options_json}" "${site_key_display_options_json}" true false
+      _upsert_select_dropdown_field_meta "cms_products" "release_channel" 17 "half" "${release_channel_note_sql}" "${release_channel_options_json}" "${release_channel_display_options_json}" true false
+      _upsert_select_dropdown_field_meta "cms_products" "refresh_target" 18 "half" "${cms_product_refresh_target_note_sql}" "${layout_template_refresh_target_options_json}" "${layout_template_refresh_target_display_options_json}" true false
+      _upsert_content_item_field_meta "published_at" "datetime" "half" 19 "${cms_product_published_at_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "seo_title" "input" "full" 20 "${cms_product_seo_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "seo_description" "input-multiline" "full" 21 "${cms_product_seo_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "organization_key" "input" "half" 1 "${platform_org_key_note_sql}" "" true false "platform_organizations"
       _upsert_content_item_field_meta "name" "input" "half" 2 "${platform_org_name_note_sql}" "" true false "platform_organizations"
       _upsert_content_item_field_meta "status" "select-dropdown" "half" 3 "${status_note_sql}" "${platform_org_status_options_json}" true false "platform_organizations"
