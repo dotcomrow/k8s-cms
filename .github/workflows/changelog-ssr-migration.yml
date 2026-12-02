@@ -62,7 +62,7 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; DELETE FROM cms_template_functions; UPDATE cms_content_templates SET html_template='unexpected' WHERE site_key='external' AND template_key='changelog-entries' AND release_channel='preview';"
           if psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql; then echo 'Expected mutation to reject unexpected template'; exit 1; fi
-          test "$(psql -Atc "SELECT count(*) FROM directus.cms_template_functions")" = 0
+          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
       - name: Test homepage product SSR fixture and idempotence
         run: |
           psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/fixture.sql
@@ -76,6 +76,6 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/fixture.sql
           psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; UPDATE cms_content_templates SET html_template='unexpected' WHERE template_key='product-showcase' AND release_channel='preview';"
           if psql -v ON_ERROR_STOP=1 -f /tmp/home-products-run.sql; then echo 'Expected homepage mutation to reject unexpected template'; exit 1; fi
-          test "$(psql -Atc "SELECT count(*) FROM directus.cms_products")" = 0
-          test "$(psql -Atc "SELECT count(*) FROM directus.cms_template_functions")" = 0
-          test "$(psql -Atc "SELECT count(*) FROM directus.cms_content_templates WHERE site_key='external' AND release_channel='preview')" = 0
+          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_products')" = 0
+          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
+          psql -Atc "SELECT count(*) FROM directus.cms_content_templates" | grep -qx 4

@@ -81,6 +81,7 @@ CREATE TABLE cms_products(
   progress_percent integer not null,
   featured boolean not null,
   currently_building boolean not null,
+  card_image uuid,
   card_image_url text,
   card_image_alt text,
   public_href text,

@@ -751,7 +751,6 @@ data:
       source_slug text;
       source_name text;
       source_description text;
-      source_image text;
       revised text;
       target_slot text;
       expected_key text;
@@ -819,7 +818,6 @@ data:
       source_slug := trim(both '/' from split_part(COALESCE(source_href,''), '?', 1));
       source_name := NULLIF(BTRIM(source_product->>'name'), '');
       source_description := NULLIF(BTRIM(source_product->>'description'), '');
-      source_image := NULLIF(BTRIM(source_product->>'image'), '');
       IF source_slug !~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'
          OR source_name IS NULL OR source_description IS NULL THEN
         RAISE EXCEPTION 'Homepage products SSR: existing product card is missing a safe slug, name, or description';
@@ -834,14 +832,14 @@ data:
       ) THEN
         INSERT INTO cms_products(
           id,app_id,status,slug,name,short_description,description,lifecycle_stage,
-          progress_percent,featured,currently_building,card_image_url,card_image_alt,
+          progress_percent,featured,currently_building,card_image_alt,
           public_href,sort,site_key,release_channel,refresh_target,published_at,
           date_created,date_updated
         ) VALUES (
           md5('suncoast-home-preview-product:' || source_slug)::uuid,
           target_app.id,'published',source_slug,source_name,source_description,source_description,
           'building',LEAST(100,GREATEST(0,COALESCE((building_item.content_json->>'progress_percent')::integer,20))),
-          true,true,source_image,source_name || ' product image',source_href,10,
+          true,true,source_name || ' product image',source_href,10,
           'external','preview','preview',now(),now(),now()
         );
       END IF;

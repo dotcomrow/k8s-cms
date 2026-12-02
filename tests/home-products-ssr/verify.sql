@@ -11,7 +11,7 @@ BEGIN
       AND short_description='Request pictures of any location.'
       AND lifecycle_stage='building' AND progress_percent=20
       AND featured=true AND currently_building=true
-      AND card_image_url='https://example.com/world-map.png?v:1'
+      AND card_image IS NULL AND card_image_url IS NULL
       AND public_href='/snapspot'
       AND site_key='external' AND release_channel='preview' AND refresh_target='preview'
   ) THEN

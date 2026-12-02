@@ -13,7 +13,7 @@ data:
     openapi: 3.0.3
     info:
       title: CMS Content Resolver API
-      version: 1.7.0
+      version: 1.7.1
       description: Resolves CMS content item JSON, queues translation misses, and provides published CMS updates and scoped product catalog data for SSR rendering.
     servers:
       - url: http://cms-content-resolver.directus.svc.cluster.local:8080
@@ -453,7 +453,7 @@ data:
     from fastapi import FastAPI, Header, HTTPException, Request, Response
     from pydantic import BaseModel, Field, ValidationError, field_validator
 
-    APP_VERSION = "1.7.0"
+    APP_VERSION = "1.7.1"
     DEFAULT_LANGUAGE = "en"
     LANGUAGE_PATTERN = re.compile(r"^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8}){0,8}$")
     MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
@@ -2052,10 +2052,7 @@ data:
         return None
       if candidate.startswith("/assets/"):
         return candidate
-      parsed = urlsplit(candidate)
-      if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
-        return None
-      return candidate
+      return None
 
     def normalize_cms_product(raw_item: Dict[str, Any]) -> Dict[str, Any]:
       slug = str(raw_item.get("slug") or "").strip()
@@ -2068,7 +2065,7 @@ data:
       progress_percent = min(100, max(0, progress_percent))
       card_image = normalize_cms_update_file(raw_item.get("card_image"))
       image = normalize_cms_product_image(
-        card_image.get("asset_path") if card_image else raw_item.get("card_image_url")
+        card_image.get("asset_path") if card_image else None
       )
       description = raw_item.get("short_description") or raw_item.get("description") or ""
       name = escape_cms_product_text(raw_item.get("name"), 200)
