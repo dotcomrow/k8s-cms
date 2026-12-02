@@ -13,8 +13,8 @@ data:
     openapi: 3.0.3
     info:
       title: CMS Content Resolver API
-      version: 1.6.1
-      description: Resolves CMS content item JSON, queues translation misses, and provides published CMS updates with category, tag, and text filtering.
+      version: 1.7.0
+      description: Resolves CMS content item JSON, queues translation misses, and provides published CMS updates and scoped product catalog data for SSR rendering.
     servers:
       - url: http://cms-content-resolver.directus.svc.cluster.local:8080
     paths:
@@ -60,6 +60,46 @@ data:
                 application/json:
                   schema:
                     $ref: "#/components/schemas/CmsUpdatesResponse"
+      /products:
+        get:
+          operationId: list_cms_products
+          summary: List published CMS products for SSR rendering
+          description: Returns the application-scoped product catalog, featured cards, and the current building record for server-side templates.
+          parameters:
+            - name: app_key
+              in: query
+              required: true
+              schema:
+                type: string
+                maxLength: 80
+                pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+            - name: site_key
+              in: query
+              required: true
+              schema:
+                type: string
+                maxLength: 64
+                pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+            - name: release_channel
+              in: query
+              required: true
+              schema:
+                type: string
+                enum: [preview, prod]
+            - name: limit
+              in: query
+              schema:
+                type: integer
+                minimum: 1
+                maximum: 50
+                default: 12
+          responses:
+            "200":
+              description: Published CMS products
+              content:
+                application/json:
+                  schema:
+                    $ref: "#/components/schemas/CmsProductsResponse"
       /hasura/actions/resolve-content:
         post:
           operationId: resolve_cms_content
@@ -80,6 +120,62 @@ data:
                     $ref: "#/components/schemas/ResolveContentResponse"
     components:
       schemas:
+        CmsProduct:
+          type: object
+          required: [id, slug, name, href, description, lifecycle_stage, lifecycle_label, progress_percent, featured, currently_building]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+            slug:
+              type: string
+            name:
+              type: string
+            href:
+              type: string
+            mark:
+              type: string
+            description:
+              type: string
+            lifecycle_stage:
+              type: string
+            lifecycle_label:
+              type: string
+            status:
+              type: string
+            progress_percent:
+              type: integer
+              minimum: 0
+              maximum: 100
+            featured:
+              type: boolean
+            currently_building:
+              type: boolean
+            image:
+              type: string
+              nullable: true
+            image_alt:
+              type: string
+              nullable: true
+        CmsProductsResponse:
+          type: object
+          required: [ok, items, featured, currently_building]
+          additionalProperties: false
+          properties:
+            ok:
+              type: boolean
+            items:
+              type: array
+              items:
+                $ref: "#/components/schemas/CmsProduct"
+            featured:
+              type: array
+              items:
+                $ref: "#/components/schemas/CmsProduct"
+            currently_building:
+              allOf:
+                - $ref: "#/components/schemas/CmsProduct"
+              nullable: true
         CmsUpdateTag:
           type: object
           required: [id, name, slug]
@@ -348,18 +444,29 @@ data:
     import threading
     import time
     from datetime import datetime, timezone
+    from html import escape as escape_html
     from typing import Any, Dict, List, Optional
+    from urllib.parse import urlsplit
 
     import httpx
     from confluent_kafka import Producer
     from fastapi import FastAPI, Header, HTTPException, Request, Response
     from pydantic import BaseModel, Field, ValidationError, field_validator
 
-    APP_VERSION = "1.6.1"
+    APP_VERSION = "1.7.0"
     DEFAULT_LANGUAGE = "en"
     LANGUAGE_PATTERN = re.compile(r"^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8}){0,8}$")
     MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
     SYNTHETIC_BLOCK_CONTENT_KEY_PREFIX = "cms_block_"
+    CMS_PRODUCT_SCOPE_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    CMS_PRODUCT_LIFECYCLE_LABELS = {
+      "concept": "Concept",
+      "building": "Building",
+      "beta": "Beta",
+      "available": "Available",
+      "paused": "Paused",
+      "retired": "Retired",
+    }
 
     DIRECTUS_BASE_URL = os.environ.get(
       "DIRECTUS_BASE_URL",
@@ -401,6 +508,11 @@ data:
       "related_updates.related_update_id.*",
       "related_updates.related_update_id.image.*",
       "related_updates.related_update_id.social_image.*",
+    ])
+    CMS_PRODUCTS_FIELDS = ",".join([
+      "*",
+      "app_id.app_key",
+      "card_image.*",
     ])
     CONTENT_RESOLVER_BEARER_TOKEN = os.environ.get("CONTENT_RESOLVER_BEARER_TOKEN", "").strip()
     CONTENT_RESOLVER_BEARER_TOKEN_VAULT_PATH = os.environ.get(
@@ -1914,6 +2026,144 @@ data:
       # upstream request as an additional defense against stale content.
       response.headers["Cache-Control"] = "no-store"
       return await fetch_cms_updates(category, tag, q, limit, offset)
+
+    def escape_cms_product_text(value: Any, maximum_length: int) -> str:
+      text = str(value or "").strip()[:maximum_length]
+      return escape_html(text, quote=True).replace("{", "&#123;").replace("}", "&#125;")
+
+    def normalize_cms_product_href(value: Any, slug: str) -> str:
+      candidate = str(value or "").strip()
+      if not candidate:
+        candidate = f"/{slug}"
+      if len(candidate) > 2048 or re.search(r"[\x00-\x1f\x7f\"'<>\\{}]", candidate):
+        return f"/{slug}"
+      if candidate.startswith("/") and not candidate.startswith("//"):
+        return candidate.replace("&", "&amp;")
+      parsed = urlsplit(candidate)
+      if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        return f"/{slug}"
+      return candidate.replace("&", "&amp;")
+
+    def normalize_cms_product_image(value: Any) -> Optional[str]:
+      candidate = str(value or "").strip()
+      if not candidate or len(candidate) > 2048:
+        return None
+      if re.search(r"[\x00-\x20\x7f\"'()<>\\{}]", candidate):
+        return None
+      if candidate.startswith("/assets/"):
+        return candidate
+      parsed = urlsplit(candidate)
+      if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        return None
+      return candidate
+
+    def normalize_cms_product(raw_item: Dict[str, Any]) -> Dict[str, Any]:
+      slug = str(raw_item.get("slug") or "").strip()
+      lifecycle_stage = str(raw_item.get("lifecycle_stage") or "concept").strip().lower()
+      lifecycle_label = CMS_PRODUCT_LIFECYCLE_LABELS.get(lifecycle_stage, "Concept")
+      try:
+        progress_percent = int(raw_item.get("progress_percent") or 0)
+      except (TypeError, ValueError):
+        progress_percent = 0
+      progress_percent = min(100, max(0, progress_percent))
+      card_image = normalize_cms_update_file(raw_item.get("card_image"))
+      image = normalize_cms_product_image(
+        card_image.get("asset_path") if card_image else raw_item.get("card_image_url")
+      )
+      description = raw_item.get("short_description") or raw_item.get("description") or ""
+      name = escape_cms_product_text(raw_item.get("name"), 200)
+      return {
+        "id": str(raw_item.get("id") or ""),
+        "slug": slug,
+        "name": name,
+        "href": normalize_cms_product_href(raw_item.get("public_href"), slug),
+        "mark": name,
+        "description": escape_cms_product_text(description, 2000),
+        "lifecycle_stage": lifecycle_stage,
+        "lifecycle_label": lifecycle_label,
+        "status": lifecycle_label,
+        "progress_percent": progress_percent,
+        "featured": raw_item.get("featured") is True,
+        "currently_building": raw_item.get("currently_building") is True,
+        "image": image,
+        "image_alt": escape_cms_product_text(raw_item.get("card_image_alt"), 500) or None,
+      }
+
+    async def fetch_cms_products(
+      app_key: str,
+      site_key: str,
+      release_channel: str,
+      limit: int,
+    ) -> Dict[str, Any]:
+      token = await directus_token()
+      if not token:
+        raise HTTPException(status_code=503, detail="Directus token unavailable")
+      filters = {
+        "_and": [
+          {"status": {"_eq": "published"}},
+          {"app_id": {"app_key": {"_eq": app_key}}},
+          {"site_key": {"_eq": site_key}},
+          {"release_channel": {"_eq": release_channel}},
+        ],
+      }
+      params = {
+        "fields": CMS_PRODUCTS_FIELDS,
+        "filter": json.dumps(filters, separators=(",", ":")),
+        "sort": "sort,name",
+        "limit": str(limit),
+      }
+      try:
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+          response = await client.get(
+            f"{DIRECTUS_BASE_URL}/items/cms_products",
+            headers={
+              "Accept": "application/json",
+              "Authorization": f"Bearer {token}",
+              "Cache-Control": "no-store",
+            },
+            params=params,
+          )
+          response.raise_for_status()
+      except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+          status_code=502,
+          detail={"error": "directus_products_request_failed", "directus_status": exc.response.status_code},
+        ) from exc
+      except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail="Directus products service unavailable") from exc
+
+      payload = response.json()
+      raw_items = payload.get("data") if isinstance(payload, dict) else []
+      if not isinstance(raw_items, list):
+        raw_items = []
+      items = [normalize_cms_product(item) for item in raw_items if isinstance(item, dict)]
+      featured = [item for item in items if item["featured"]]
+      currently_building = next((item for item in items if item["currently_building"]), None)
+      return {
+        "ok": True,
+        "items": items,
+        "featured": featured,
+        "currently_building": currently_building,
+      }
+
+    @app.get("/products")
+    async def list_cms_products(
+      response: Response,
+      app_key: str,
+      site_key: str,
+      release_channel: str,
+      limit: int = 12,
+    ) -> Dict[str, Any]:
+      if len(app_key) > 80 or not CMS_PRODUCT_SCOPE_PATTERN.fullmatch(app_key):
+        raise HTTPException(status_code=422, detail="invalid app_key")
+      if len(site_key) > 64 or not CMS_PRODUCT_SCOPE_PATTERN.fullmatch(site_key):
+        raise HTTPException(status_code=422, detail="invalid site_key")
+      if release_channel not in {"preview", "prod"}:
+        raise HTTPException(status_code=422, detail="invalid release_channel")
+      if limit < 1 or limit > 50:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 50")
+      response.headers["Cache-Control"] = "no-store"
+      return await fetch_cms_products(app_key, site_key, release_channel, limit)
 
     @app.get("/healthz")
     async def healthz() -> Dict[str, Any]:

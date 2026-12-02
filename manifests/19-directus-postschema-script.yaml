@@ -670,6 +670,7 @@ data:
              ('cms_products','progress_percent'), \
              ('cms_products','featured'), \
              ('cms_products','currently_building'), \
+             ('cms_products','card_image_url'), \
              ('cms_products','site_key'), \
              ('cms_products','release_channel'), \
              ('cms_products','refresh_target'), \
@@ -3337,6 +3338,7 @@ data:
         featured BOOLEAN NOT NULL DEFAULT false, \
         currently_building BOOLEAN NOT NULL DEFAULT false, \
         card_image UUID NULL, \
+        card_image_url TEXT NULL, \
         card_image_alt TEXT NULL, \
         public_href TEXT NULL, \
         sort INTEGER NULL, \
@@ -3360,6 +3362,7 @@ data:
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS featured BOOLEAN; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS currently_building BOOLEAN; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image UUID; \
+      ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image_url TEXT; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS card_image_alt TEXT; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS public_href TEXT; \
       ALTER TABLE IF EXISTS cms_products ADD COLUMN IF NOT EXISTS sort INTEGER; \
@@ -7233,7 +7236,7 @@ data:
       template_function_review_status_note="Approval state for JavaScript and outbound API functions. These functions execute only when Review Status is Approved; built-in handlers do not use this field."
       template_function_reviewed_by_note="Reviewer identifier for JavaScript and outbound API functions. Choices are system-managed and include existing reviewer values found in cms_template_functions."
       template_function_reviewed_at_note="Review timestamp for JavaScript and outbound API functions. Use this to record when the function was approved or rejected."
-      template_function_config_note="Configuration JSON. JavaScript receives it as context.config. Outbound API functions must use outbound.service=cms_updates with optional category, tag, q, limit (1-100), and offset (0-100000) query values. For built-in Static Text, set { \"value\": \"Text to render\" }."
+      template_function_config_note="Configuration JSON. JavaScript receives it as context.config. Outbound API functions use an approved SSR service: cms_updates for update filters, or cms_products with app_key, site_key, release_channel, and limit. For built-in Static Text, set { \"value\": \"Text to render\" }."
       page_blocks_relation_note="Page Actions & Blocks: copy this page, add blocks, and edit the grouped/searchable block tree."
       internal_metadata_note="Managed automatically from page/block context."
       date_created_note="System-managed timestamp for when this page was created."
@@ -7409,6 +7412,7 @@ data:
       cms_product_progress_note_sql="$(printf '%s' 'Editorial progress percentage from 0 through 100.' | sed "s/'/''/g")"
       cms_product_featured_note_sql="$(printf '%s' 'Include this published product in homepage featured-product results.' | sed "s/'/''/g")"
       cms_product_currently_building_note_sql="$(printf '%s' 'Use this product as a candidate for the homepage Currently Building section.' | sed "s/'/''/g")"
+      cms_product_card_image_url_note_sql="$(printf '%s' 'Optional HTTPS image URL fallback. A selected Directus card image takes precedence.' | sed "s/'/''/g")"
       cms_product_card_image_alt_note_sql="$(printf '%s' 'Accessible description for the selected product card image.' | sed "s/'/''/g")"
       cms_product_public_href_note_sql="$(printf '%s' 'Public site path or absolute URL opened from product cards.' | sed "s/'/''/g")"
       cms_product_scope_note_sql="$(printf '%s' 'Content scope used by the resolver and shell. External is the expected public catalog boundary.' | sed "s/'/''/g")"
@@ -10057,6 +10061,7 @@ data:
       _upsert_content_item_field_meta "progress_percent" "input" "half" 8 "${cms_product_progress_note_sql}" "${cms_product_progress_options_json}" true false "cms_products"
       _upsert_content_item_field_meta "featured" "boolean" "half" 9 "${cms_product_featured_note_sql}" "" true false "cms_products"
       _upsert_content_item_field_meta "currently_building" "boolean" "half" 10 "${cms_product_currently_building_note_sql}" "" true false "cms_products"
+      _upsert_content_item_field_meta "card_image_url" "input" "full" 11 "${cms_product_card_image_url_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "card_image_alt" "input" "full" 12 "${cms_product_card_image_alt_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "public_href" "input" "full" 13 "${cms_product_public_href_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "sort" "input" "half" 14 "" "" false false "cms_products"
