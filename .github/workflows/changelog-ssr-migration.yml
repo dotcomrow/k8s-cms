@@ -1,4 +1,4 @@
-name: Changelog preview SSR migration tests
+name: Preview SSR migration tests
 on:
   pull_request:
     paths:
@@ -6,6 +6,7 @@ on:
       - 'manifests/19-directus-postschema-data-mutations.yaml'
       - 'manifests/20-directus-deployment.yaml'
       - 'tests/changelog-ssr/**'
+      - 'tests/home-products-ssr/**'
       - '.github/workflows/changelog-ssr-migration.yml'
   workflow_dispatch:
 permissions:
@@ -42,6 +43,7 @@ jobs:
           s=m["data"]["directus-postschema-data-mutations.sh"]
           pathlib.Path("/tmp/changelog-helper.sh").write_text(s)
           pathlib.Path("/tmp/changelog-mutation.sql").write_text(s.split("<<'CHANGELOG_SQL'\n",1)[1].split("\nCHANGELOG_SQL",1)[0])
+          pathlib.Path("/tmp/home-products-mutation.sql").write_text(s.split("<<'HOME_PRODUCTS_SQL'\n",1)[1].split("\nHOME_PRODUCTS_SQL",1)[0])
           p=read("manifests/19-directus-postschema-script.yaml")
           pathlib.Path("/tmp/postschema.sh").write_text(p["data"]["directus-postschema.sh"])
           assert read("manifests/20-directus-deployment.yaml")["kind"]=="Deployment"
@@ -61,3 +63,19 @@ jobs:
           psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; DELETE FROM cms_template_functions; UPDATE cms_content_templates SET html_template='unexpected' WHERE site_key='external' AND template_key='changelog-entries' AND release_channel='preview';"
           if psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql; then echo 'Expected mutation to reject unexpected template'; exit 1; fi
           test "$(psql -Atc "SELECT count(*) FROM directus.cms_template_functions")" = 0
+      - name: Test homepage product SSR fixture and idempotence
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/fixture.sql
+          (echo 'SET search_path TO directus,public;'; cat /tmp/home-products-mutation.sql) > /tmp/home-products-run.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/home-products-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/verify.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/home-products-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/verify.sql
+      - name: Verify unexpected homepage product template rolls back all changes
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/fixture.sql
+          psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; UPDATE cms_content_templates SET html_template='unexpected' WHERE template_key='product-showcase' AND release_channel='preview';"
+          if psql -v ON_ERROR_STOP=1 -f /tmp/home-products-run.sql; then echo 'Expected homepage mutation to reject unexpected template'; exit 1; fi
+          test "$(psql -Atc "SELECT count(*) FROM directus.cms_products")" = 0
+          test "$(psql -Atc "SELECT count(*) FROM directus.cms_template_functions")" = 0
+          test "$(psql -Atc "SELECT count(*) FROM directus.cms_content_templates WHERE site_key='external' AND release_channel='preview')" = 0

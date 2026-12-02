@@ -13469,6 +13469,15 @@ data:
       fi
     fi
 
+    # Bind the external preview homepage product sections to the request-time
+    # product catalog function. The targeted helper scopes template copies to
+    # this site/channel and refuses ambiguous or unexpected live records.
+    if command -v run_home_products_ssr_preview_mutation >/dev/null 2>&1; then
+      if ! run_home_products_ssr_preview_mutation; then
+        echo "WARNING: Homepage products SSR preview binding not applied; inspect targeted migration logs."
+      fi
+    fi
+
     # Keep the four external preview participation pages on the exact reviewed
     # preview-channel bundle. The helper refuses unexpected records and changes
     # only version and manifestUrl inside each module block's existing props.

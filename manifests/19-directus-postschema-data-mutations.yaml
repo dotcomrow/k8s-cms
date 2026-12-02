@@ -731,6 +731,236 @@ data:
       _psql_yb_retry "${changelog_sql}" "bind external preview Changelog SSR" 12
     }
 
+    # Targeted external-preview homepage migration. Product records become the
+    # source of product-specific values while the existing content items retain
+    # section headings, links, labels, CSS, and schemas.
+    run_home_products_ssr_preview_mutation() {
+      home_products_sql="$(cat <<'HOME_PRODUCTS_SQL'
+    DO $home_products$
+    DECLARE
+      target_page cms_pages%ROWTYPE;
+      target_app cms_apps%ROWTYPE;
+      product_ref cms_block_content_ref%ROWTYPE;
+      building_ref cms_block_content_ref%ROWTYPE;
+      product_item cms_content_items%ROWTYPE;
+      building_item cms_content_items%ROWTYPE;
+      source_template cms_content_templates%ROWTYPE;
+      scoped_template cms_content_templates%ROWTYPE;
+      source_product jsonb;
+      source_href text;
+      source_slug text;
+      source_name text;
+      source_description text;
+      source_image text;
+      revised text;
+      target_slot text;
+      expected_key text;
+      ref_row cms_block_content_ref%ROWTYPE;
+      scoped_id uuid;
+      match_count integer;
+      config jsonb := '{"outbound":{"service":"cms_products","authentication":"service","query":{"app_key":"suncoast-systems","site_key":"external","release_channel":"preview","limit":12}}}'::jsonb;
+      fn cms_template_functions%ROWTYPE;
+    BEGIN
+      IF to_regclass('directus.cms_products') IS NULL THEN
+        RAISE EXCEPTION 'Homepage products SSR: cms_products is missing';
+      END IF;
+
+      SELECT * INTO STRICT target_app
+      FROM cms_apps
+      WHERE app_key='suncoast-systems';
+
+      SELECT count(*) INTO match_count
+      FROM cms_pages
+      WHERE app_id=target_app.id
+        AND site_key='external'
+        AND release_channel='preview'
+        AND trim(both '/' from slug)='home'
+        AND layout_template_key='studio-home';
+      IF match_count<>1 THEN
+        RAISE EXCEPTION 'Homepage products SSR: expected one external preview studio-home page, found %', match_count;
+      END IF;
+      SELECT * INTO STRICT target_page
+      FROM cms_pages
+      WHERE app_id=target_app.id
+        AND site_key='external'
+        AND release_channel='preview'
+        AND trim(both '/' from slug)='home'
+        AND layout_template_key='studio-home';
+
+      SELECT br.* INTO STRICT product_ref
+      FROM cms_page_blocks pb
+      JOIN cms_block_content_ref br ON pb.collection='cms_block_content_ref' AND pb.item=br.id::text
+      WHERE pb.page_id=target_page.id AND pb.slot='products';
+      SELECT br.* INTO STRICT building_ref
+      FROM cms_page_blocks pb
+      JOIN cms_block_content_ref br ON pb.collection='cms_block_content_ref' AND pb.item=br.id::text
+      WHERE pb.page_id=target_page.id AND pb.slot='building';
+      IF product_ref.template_key IS DISTINCT FROM 'product-showcase'
+         OR building_ref.template_key IS DISTINCT FROM 'currently-building' THEN
+        RAISE EXCEPTION 'Homepage products SSR: unexpected product block templates';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM cms_page_blocks pb
+        WHERE pb.collection='cms_block_content_ref'
+          AND pb.item IN (product_ref.id::text, building_ref.id::text)
+          AND pb.page_id IS DISTINCT FROM target_page.id
+      ) THEN
+        RAISE EXCEPTION 'Homepage products SSR: target content references are shared outside the homepage';
+      END IF;
+
+      SELECT * INTO STRICT product_item FROM cms_content_items WHERE id=product_ref.content_item_id;
+      SELECT * INTO STRICT building_item FROM cms_content_items WHERE id=building_ref.content_item_id;
+      IF jsonb_typeof(product_item.content_json->'products') IS DISTINCT FROM 'array'
+         OR jsonb_array_length(product_item.content_json->'products')<>1 THEN
+        RAISE EXCEPTION 'Homepage products SSR: expected exactly one existing product card for migration';
+      END IF;
+      source_product := product_item.content_json->'products'->0;
+      source_href := NULLIF(BTRIM(source_product->>'href'), '');
+      source_slug := trim(both '/' from split_part(COALESCE(source_href,''), '?', 1));
+      source_name := NULLIF(BTRIM(source_product->>'name'), '');
+      source_description := NULLIF(BTRIM(source_product->>'description'), '');
+      source_image := NULLIF(BTRIM(source_product->>'image'), '');
+      IF source_slug !~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+         OR source_name IS NULL OR source_description IS NULL THEN
+        RAISE EXCEPTION 'Homepage products SSR: existing product card is missing a safe slug, name, or description';
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM cms_products
+        WHERE app_id=target_app.id
+          AND site_key='external'
+          AND release_channel='preview'
+          AND slug=source_slug
+      ) THEN
+        INSERT INTO cms_products(
+          id,app_id,status,slug,name,short_description,description,lifecycle_stage,
+          progress_percent,featured,currently_building,card_image_url,card_image_alt,
+          public_href,sort,site_key,release_channel,refresh_target,published_at,
+          date_created,date_updated
+        ) VALUES (
+          md5('suncoast-home-preview-product:' || source_slug)::uuid,
+          target_app.id,'published',source_slug,source_name,source_description,source_description,
+          'building',LEAST(100,GREATEST(0,COALESCE((building_item.content_json->>'progress_percent')::integer,20))),
+          true,true,source_image,source_name || ' product image',source_href,10,
+          'external','preview','preview',now(),now(),now()
+        );
+      END IF;
+
+      FOREACH target_slot IN ARRAY ARRAY['products','building'] LOOP
+        expected_key := CASE target_slot WHEN 'products' THEN 'product-showcase' ELSE 'currently-building' END;
+        ref_row := CASE target_slot WHEN 'products' THEN product_ref ELSE building_ref END;
+
+        IF ref_row.template_id IS NOT NULL THEN
+          SELECT * INTO source_template
+          FROM cms_content_templates
+          WHERE id=ref_row.template_id AND template_key=expected_key
+            AND release_channel='preview' AND status='published';
+        ELSE
+          SELECT * INTO source_template
+          FROM cms_content_templates
+          WHERE template_key=expected_key AND release_channel='preview' AND status='published'
+            AND (site_key='external' OR coalesce(btrim(site_key),'')='')
+          ORDER BY CASE WHEN site_key='external' THEN 0 ELSE 1 END
+          LIMIT 1;
+        END IF;
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'Homepage products SSR: template % was not found', expected_key;
+        END IF;
+
+        IF coalesce(btrim(source_template.site_key),'')='external' THEN
+          IF strpos(source_template.html_template,'system.product_catalog')=0 THEN
+            RAISE EXCEPTION 'Homepage products SSR: scoped template % lacks the SSR token', expected_key;
+          END IF;
+          CONTINUE;
+        END IF;
+
+        revised := source_template.html_template;
+        IF target_slot='products' THEN
+          IF strpos(revised,'{{#each content.products}}')=0 THEN
+            RAISE EXCEPTION 'Homepage products SSR: product showcase differs from expected static template';
+          END IF;
+          revised := replace(revised,'{{#each content.products}}','{{#each system.product_catalog.featured}}');
+        ELSE
+          IF strpos(revised,'{{content.project_name}}')=0
+             OR strpos(revised,'{{content.project_description}}')=0
+             OR strpos(revised,'{{content.progress_percent}}')=0
+             OR strpos(revised,'{{content.project_href}}')=0 THEN
+            RAISE EXCEPTION 'Homepage products SSR: Currently Building differs from expected static template';
+          END IF;
+          revised := replace(revised,'{{content.status}}','{{this.status}}');
+          revised := replace(revised,'{{content.project_name}}','{{this.name}}');
+          revised := replace(revised,'{{content.stage}}','{{this.lifecycle_label}}');
+          revised := replace(revised,'{{content.project_description}}','{{this.description}}');
+          revised := replace(revised,'{{content.progress_value}}','{{this.lifecycle_label}}');
+          revised := replace(revised,'{{content.progress_percent}}','{{this.progress_percent}}');
+          revised := replace(revised,'{{content.project_href}}','{{this.href}}');
+          revised := replace(revised,'    <article class="currently-building__project">',
+            '    {{#with system.product_catalog.currently_building}}' || chr(10) || '    <article class="currently-building__project">');
+          revised := replace(revised,'    </article>',
+            '    </article>' || chr(10) || '    {{/with}}');
+        END IF;
+        IF strpos(revised,'system.product_catalog')=0 THEN
+          RAISE EXCEPTION 'Homepage products SSR: failed to map template %', expected_key;
+        END IF;
+
+        scoped_id := md5('suncoast-home-preview-products-ssr:' || expected_key)::uuid;
+        SELECT * INTO scoped_template
+        FROM cms_content_templates
+        WHERE site_key='external' AND release_channel='preview' AND template_key=expected_key;
+        IF FOUND THEN
+          IF scoped_template.id IS DISTINCT FROM scoped_id
+             OR strpos(scoped_template.html_template,'system.product_catalog')=0 THEN
+            RAISE EXCEPTION 'Homepage products SSR: conflicting scoped template %', expected_key;
+          END IF;
+        ELSE
+          INSERT INTO cms_content_templates(
+            id,template_key,name,status,html_template,css,content_schema,
+            site_key,release_channel,refresh_target,date_created,date_updated
+          ) VALUES (
+            scoped_id,source_template.template_key,source_template.name,source_template.status,
+            revised,source_template.css,source_template.content_schema,
+            'external','preview','preview',now(),now()
+          );
+        END IF;
+        UPDATE cms_block_content_ref
+        SET template_id=scoped_id,template_key=expected_key,date_updated=now()
+        WHERE id=ref_row.id AND template_id IS DISTINCT FROM scoped_id;
+      END LOOP;
+
+      SELECT * INTO fn
+      FROM cms_template_functions
+      WHERE token_key='system.product_catalog'
+        AND site_key='external'
+        AND release_channel='preview';
+      IF FOUND THEN
+        IF fn.function_kind IS DISTINCT FROM 'outbound'
+           OR fn.function_config IS DISTINCT FROM config
+           OR fn.status IS DISTINCT FROM 'published'
+           OR fn.review_status IS DISTINCT FROM 'approved'
+           OR fn.output_type IS DISTINCT FROM 'json' THEN
+          RAISE EXCEPTION 'Homepage products SSR: existing function has incompatible configuration';
+        END IF;
+      ELSE
+        INSERT INTO cms_template_functions(
+          id,token_key,name,status,function_kind,handler_key,function_config,
+          output_type,description,review_status,reviewed_by,reviewed_at,
+          site_key,release_channel,refresh_target,date_created,date_updated
+        ) VALUES (
+          md5('suncoast-home-preview-products-ssr:system.product_catalog')::uuid,
+          'system.product_catalog','Product Catalog SSR','published','outbound','cms_products',config,
+          'json','Published product catalog resolved server-side from cms_products.',
+          'approved','postschema',now(),'external','preview','preview',now(),now()
+        );
+      END IF;
+
+      RAISE NOTICE 'Homepage products SSR: verified product records, templates, and system.product_catalog';
+    END
+    $home_products$;
+    HOME_PRODUCTS_SQL
+      )"
+      _psql_yb_retry "${home_products_sql}" "bind external preview homepage products SSR" 12
+    }
+
     run_participation_preview_bundle_mutation() {
       participation_bundle_sql="$(cat <<'PARTICIPATION_BUNDLE_SQL'
     DO $participation_bundle$
