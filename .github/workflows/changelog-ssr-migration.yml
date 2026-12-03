@@ -7,6 +7,7 @@ on:
       - 'manifests/20-directus-deployment.yaml'
       - 'tests/changelog-ssr/**'
       - 'tests/home-products-ssr/**'
+      - 'tests/template-functions-runtime/**'
       - '.github/workflows/changelog-ssr-migration.yml'
   workflow_dispatch:
 permissions:
@@ -44,6 +45,7 @@ jobs:
           pathlib.Path("/tmp/changelog-helper.sh").write_text(s)
           pathlib.Path("/tmp/changelog-mutation.sql").write_text(s.split("<<'CHANGELOG_SQL'\n",1)[1].split("\nCHANGELOG_SQL",1)[0])
           pathlib.Path("/tmp/home-products-mutation.sql").write_text(s.split("<<'HOME_PRODUCTS_SQL'\n",1)[1].split("\nHOME_PRODUCTS_SQL",1)[0])
+          pathlib.Path("/tmp/template-functions-runtime.sql").write_text(s.split("<<'TEMPLATE_FUNCTION_RUNTIME_SQL'\n",1)[1].split("\nTEMPLATE_FUNCTION_RUNTIME_SQL",1)[0])
           p=read("manifests/19-directus-postschema-script.yaml")
           pathlib.Path("/tmp/postschema.sh").write_text(p["data"]["directus-postschema.sh"])
           assert read("manifests/20-directus-deployment.yaml")["kind"]=="Deployment"
@@ -79,3 +81,11 @@ jobs:
           test "$(psql -Atc 'SELECT count(*) FROM directus.cms_products')" = 0
           test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
           psql -Atc "SELECT count(*) FROM directus.cms_content_templates" | grep -qx 4
+      - name: Test shared runtime registration migration and idempotence
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/fixture.sql
+          (echo 'SET search_path TO directus,public;'; cat /tmp/template-functions-runtime.sql) > /tmp/template-functions-runtime-run.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/template-functions-runtime-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/verify.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/template-functions-runtime-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/verify.sql

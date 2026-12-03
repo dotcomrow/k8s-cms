@@ -711,7 +711,8 @@ data:
       SELECT * INTO fn FROM cms_template_functions WHERE token_key='system.changelog_list'
         AND site_key='external' AND release_channel='preview';
       IF FOUND THEN
-        IF fn.function_kind IS DISTINCT FROM 'outbound' OR fn.function_config IS DISTINCT FROM config
+        IF fn.function_kind IS DISTINCT FROM 'runtime' OR fn.handler_key IS DISTINCT FROM 'outbound.cms_changelog'
+           OR fn.function_config IS DISTINCT FROM config
            OR fn.status IS DISTINCT FROM 'published' OR fn.review_status IS DISTINCT FROM 'approved' THEN
           RAISE EXCEPTION 'Changelog SSR: existing function has incompatible configuration';
         END IF;
@@ -719,8 +720,8 @@ data:
         INSERT INTO cms_template_functions(id,token_key,name,status,function_kind,handler_key,function_config,
           output_type,description,review_status,reviewed_by,reviewed_at,site_key,release_channel,refresh_target,date_created,date_updated)
         VALUES(md5('suncoast-changelog-preview-ssr:system.changelog_list')::uuid,'system.changelog_list',
-          'Changelog List SSR','published','outbound','cms_changelog',config,'json',
-          'Public GitHub changelog feed, resolved by the shell at request time.',
+          'Changelog List SSR','published','runtime','outbound.cms_changelog',config,'json',
+          'Public GitHub changelog feed, resolved by the shared Cloudflare SSR runtime.',
           'approved','postschema',now(),'external','preview','preview',now(),now());
       END IF;
       RAISE NOTICE 'Changelog SSR: verified preview controls, entries and system.changelog_list';
@@ -931,7 +932,8 @@ data:
         AND site_key='external'
         AND release_channel='preview';
       IF FOUND THEN
-        IF fn.function_kind IS DISTINCT FROM 'outbound'
+        IF fn.function_kind IS DISTINCT FROM 'runtime'
+           OR fn.handler_key IS DISTINCT FROM 'outbound.cms_products'
            OR fn.function_config IS DISTINCT FROM config
            OR fn.status IS DISTINCT FROM 'published'
            OR fn.review_status IS DISTINCT FROM 'approved'
@@ -945,8 +947,8 @@ data:
           site_key,release_channel,refresh_target,date_created,date_updated
         ) VALUES (
           md5('suncoast-home-preview-products-ssr:system.product_catalog')::uuid,
-          'system.product_catalog','Product Catalog SSR','published','outbound','cms_products',config,
-          'json','Published product catalog resolved server-side from cms_products.',
+          'system.product_catalog','Product Catalog SSR','published','runtime','outbound.cms_products',config,
+          'json','Published product catalog resolved by the shared Cloudflare SSR runtime from cms_products.',
           'approved','postschema',now(),'external','preview','preview',now(),now()
         );
       END IF;
@@ -957,6 +959,84 @@ data:
     HOME_PRODUCTS_SQL
       )"
       _psql_yb_retry "${home_products_sql}" "bind external preview homepage products SSR" 12
+    }
+
+    # Move manifest-supported built-in and outbound registrations to the shared
+    # Cloudflare runtime. Token names remain arbitrary; only the implementation
+    # identifier is normalized. Unknown/custom handlers are deliberately left
+    # untouched so this migration cannot silently change their behavior.
+    run_template_function_runtime_migration() {
+      template_function_runtime_sql="$(cat <<'TEMPLATE_FUNCTION_RUNTIME_SQL'
+    DO $template_function_runtime$
+    DECLARE
+      migrated_builtin_count integer := 0;
+      migrated_outbound_count integer := 0;
+      remaining_supported_legacy_count integer := 0;
+    BEGIN
+      IF to_regclass('directus.cms_template_functions') IS NULL THEN
+        RAISE EXCEPTION 'Template function runtime migration: cms_template_functions is missing';
+      END IF;
+
+      UPDATE cms_template_functions
+      SET function_kind='runtime',
+          handler_key='builtin.' || lower(btrim(handler_key)),
+          function_source=NULL,
+          date_updated=now()
+      WHERE lower(btrim(coalesce(function_kind,'')))='builtin'
+        AND lower(btrim(coalesce(handler_key,''))) IN (
+          'current_year',
+          'current_iso_date',
+          'current_iso_datetime',
+          'site_key',
+          'release_channel',
+          'static_text'
+        );
+      GET DIAGNOSTICS migrated_builtin_count = ROW_COUNT;
+
+      UPDATE cms_template_functions
+      SET function_kind='runtime',
+          handler_key='outbound.' || lower(btrim(function_config#>>'{outbound,service}')),
+          function_source=NULL,
+          date_updated=now()
+      WHERE lower(btrim(coalesce(function_kind,'')))='outbound'
+        AND lower(btrim(coalesce(function_config#>>'{outbound,service}',''))) IN (
+          'cms_updates',
+          'cms_products',
+          'cms_changelog'
+        );
+      GET DIAGNOSTICS migrated_outbound_count = ROW_COUNT;
+
+      SELECT count(*) INTO remaining_supported_legacy_count
+      FROM cms_template_functions
+      WHERE (
+        lower(btrim(coalesce(function_kind,'')))='builtin'
+        AND lower(btrim(coalesce(handler_key,''))) IN (
+          'current_year',
+          'current_iso_date',
+          'current_iso_datetime',
+          'site_key',
+          'release_channel',
+          'static_text'
+        )
+      ) OR (
+        lower(btrim(coalesce(function_kind,'')))='outbound'
+        AND lower(btrim(coalesce(function_config#>>'{outbound,service}',''))) IN (
+          'cms_updates',
+          'cms_products',
+          'cms_changelog'
+        )
+      );
+      IF remaining_supported_legacy_count<>0 THEN
+        RAISE EXCEPTION 'Template function runtime migration: % supported legacy registrations remain', remaining_supported_legacy_count;
+      END IF;
+
+      RAISE NOTICE 'Template function runtime migration: migrated % built-in and % outbound registrations',
+        migrated_builtin_count, migrated_outbound_count;
+    END
+    $template_function_runtime$;
+    TEMPLATE_FUNCTION_RUNTIME_SQL
+      )"
+      _psql_yb_retry "${template_function_runtime_sql}" "migrate supported template functions to shared runtime" 12
     }
 
     run_participation_preview_bundle_mutation() {
