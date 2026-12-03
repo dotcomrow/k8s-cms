@@ -8,6 +8,7 @@ on:
       - 'tests/changelog-ssr/**'
       - 'tests/home-products-ssr/**'
       - 'tests/template-functions-runtime/**'
+      - 'tests/participation-server-state/**'
       - '.github/workflows/changelog-ssr-migration.yml'
   workflow_dispatch:
 permissions:
@@ -46,6 +47,7 @@ jobs:
           pathlib.Path("/tmp/changelog-mutation.sql").write_text(s.split("<<'CHANGELOG_SQL'\n",1)[1].split("\nCHANGELOG_SQL",1)[0])
           pathlib.Path("/tmp/home-products-mutation.sql").write_text(s.split("<<'HOME_PRODUCTS_SQL'\n",1)[1].split("\nHOME_PRODUCTS_SQL",1)[0])
           pathlib.Path("/tmp/template-functions-runtime.sql").write_text(s.split("<<'TEMPLATE_FUNCTION_RUNTIME_SQL'\n",1)[1].split("\nTEMPLATE_FUNCTION_RUNTIME_SQL",1)[0])
+          pathlib.Path("/tmp/participation-server-state.sql").write_text(s.split("<<'PARTICIPATION_BUNDLE_SQL'\n",1)[1].split("\nPARTICIPATION_BUNDLE_SQL",1)[0])
           p=read("manifests/19-directus-postschema-script.yaml")
           pathlib.Path("/tmp/postschema.sh").write_text(p["data"]["directus-postschema.sh"])
           assert read("manifests/20-directus-deployment.yaml")["kind"]=="Deployment"
@@ -89,3 +91,18 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/verify.sql
           psql -v ON_ERROR_STOP=1 -f /tmp/template-functions-runtime-run.sql
           psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/verify.sql
+      - name: Test participation server state fixture and idempotence
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/fixture.sql
+          (echo 'SET search_path TO directus,public;'; cat /tmp/participation-server-state.sql) > /tmp/participation-server-state-run.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/participation-server-state-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/verify.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/participation-server-state-run.sql
+          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/verify.sql
+      - name: Verify conflicting participation binding rolls back all changes
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/fixture.sql
+          psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; UPDATE cms_block_module SET props_json=jsonb_set(props_json,'{__serverStateBindings}','{\"input.initialEnrollment\":\"system.other\"}'::jsonb,true) WHERE page_slug='waitlist';"
+          if psql -v ON_ERROR_STOP=1 -f /tmp/participation-server-state-run.sql; then echo 'Expected migration to reject conflicting binding'; exit 1; fi
+          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
+          test "$(psql -Atc "SELECT count(*) FROM directus.cms_block_module WHERE props_json->>'version'='sha-de61d0b909b2'")" = 6
