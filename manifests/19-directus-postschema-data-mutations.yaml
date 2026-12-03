@@ -1044,29 +1044,45 @@ data:
     DO $participation_bundle$
     DECLARE
       expected_slugs text[] := ARRAY['waitlist','subscribe','feedback','contact'];
-      old_version constant text := 'sha-6b53a2371791';
-      new_version constant text := 'sha-71903aefc419';
+      old_version constant text := 'sha-71903aefc419';
+      new_version constant text := 'sha-de61d0b909b2';
       registry_base constant text := 'https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/';
       target_count integer;
       invalid_count integer;
+      module_conflict_count integer;
+      target record;
+      block_collection text;
+      block_item text;
+      source_content jsonb;
+      source_sort integer;
+      desired_props jsonb;
     BEGIN
       IF to_regclass('directus.cms_pages') IS NULL
          OR to_regclass('directus.cms_page_blocks') IS NULL
-         OR to_regclass('directus.cms_block_module') IS NULL THEN
+         OR to_regclass('directus.cms_block_module') IS NULL
+         OR to_regclass('directus.cms_block_content_ref') IS NULL
+         OR to_regclass('directus.cms_content_items') IS NULL THEN
         RAISE EXCEPTION 'Participation preview bundle: required CMS tables are missing';
       END IF;
 
       SELECT count(*), count(*) FILTER (
         WHERE bm.status IS DISTINCT FROM 'published'
+           OR bm.module_provider IS DISTINCT FROM 'mfe'
            OR bm.module_key IS DISTINCT FROM 'mfe-generic-remote'
+           OR bm.site_key IS DISTINCT FROM 'external'
+           OR bm.release_channel IS DISTINCT FROM 'preview'
+           OR bm.page_slug IS DISTINCT FROM p.slug
+           OR bm.refresh_target IS DISTINCT FROM 'preview'
            OR jsonb_typeof(bm.props_json) IS DISTINCT FROM 'object'
            OR bm.props_json->>'registryKey' IS DISTINCT FROM 'mfe-participate'
            OR bm.props_json->>'channel' IS DISTINCT FROM 'preview'
            OR bm.props_json#>>'{input,experience}' IS DISTINCT FROM p.slug
-           OR bm.props_json->>'version' NOT IN (old_version, new_version)
-           OR bm.props_json->>'manifestUrl' NOT IN (
-                registry_base || old_version || '/manifest.json',
-                registry_base || new_version || '/manifest.json'
+           OR NOT (
+                (bm.props_json->>'version' IS NOT DISTINCT FROM old_version
+                 AND bm.props_json->>'manifestUrl' IS NOT DISTINCT FROM registry_base || old_version || '/manifest.json')
+                OR
+                (bm.props_json->>'version' IS NOT DISTINCT FROM new_version
+                 AND bm.props_json->>'manifestUrl' IS NOT DISTINCT FROM registry_base || new_version || '/manifest.json')
               )
       )
         INTO target_count, invalid_count
@@ -1121,7 +1137,217 @@ data:
         RAISE EXCEPTION 'Participation preview bundle: % target blocks did not reconcile', invalid_count;
       END IF;
 
-      RAISE NOTICE 'Participation preview bundle: reconciled 4 external preview blocks to %', new_version;
+      FOR target IN
+        SELECT *
+          FROM (VALUES
+            ('changelog',
+             '4bf29054-7aa6-4036-abe2-7d692e4574d2',
+             '85bede3e-d166-4ad6-baf3-8ecf60cf5312',
+             '09d676c9-5401-4e60-9cc8-d788f162f8b2',
+             '0267568e-1fff-47e5-b567-55e9c5470427'),
+            ('updates',
+             '832a0dd9-9dae-45b5-b66a-25467265bf60',
+             '81448aa9-171b-421b-b378-b3be1665afe6',
+             'e17820f2-ef97-41d1-8bb5-ecb211486a7a',
+             'a8dd8fda-7785-4c1e-b5c7-78d88a72b186')
+          ) AS expected(slug, page_id, page_block_id, item_id, content_item_id)
+      LOOP
+        block_collection := NULL;
+        block_item := NULL;
+        source_content := NULL;
+        source_sort := NULL;
+
+        SELECT pb.collection, pb.item
+          INTO block_collection, block_item
+          FROM cms_pages p
+          JOIN cms_page_blocks pb ON pb.page_id=p.id
+         WHERE p.id=target.page_id::uuid
+           AND p.site_key='external'
+           AND p.release_channel='preview'
+           AND p.slug=target.slug
+           AND pb.id=target.page_block_id::uuid
+           AND pb.slot='subscribe'
+           AND pb.site_key='external'
+           AND pb.release_channel='preview'
+           AND pb.page_slug=target.slug
+           AND pb.refresh_target='preview';
+
+        IF block_collection IS NULL
+           OR block_item IS DISTINCT FROM target.item_id
+           OR block_collection NOT IN ('cms_block_content_ref','cms_block_module') THEN
+          RAISE EXCEPTION 'Participation inline block: % page block differs from the approved target', target.slug;
+        END IF;
+
+        IF block_collection='cms_block_content_ref' THEN
+          SELECT ci.content_json, cr.sort
+            INTO source_content, source_sort
+            FROM cms_block_content_ref cr
+            JOIN cms_content_items ci ON ci.id=cr.content_item_id
+           WHERE cr.id=target.item_id::uuid
+             AND cr.status='published'
+             AND cr.template_key='updates-subscribe'
+             AND cr.content_item_id=target.content_item_id::uuid
+             AND cr.site_key='external'
+             AND cr.release_channel='preview'
+             AND cr.page_slug=target.slug
+             AND cr.refresh_target='preview'
+             AND ci.id=target.content_item_id::uuid
+             AND ci.status='published'
+             AND ci.site_key='external'
+             AND ci.release_channel='preview'
+             AND ci.content_template_key='updates-subscribe';
+
+          IF jsonb_typeof(source_content) IS DISTINCT FROM 'object'
+             OR NOT (source_content ?& ARRAY[
+                  'eyebrow','title','description','email_label',
+                  'email_placeholder','button_label','privacy_text'
+                ]) THEN
+            RAISE EXCEPTION 'Participation inline block: % Directus content differs from the approved source', target.slug;
+          END IF;
+
+          desired_props := jsonb_build_object(
+            'ui', jsonb_build_object(
+              'moduleRegistry', jsonb_build_object(
+                'baseUrl', 'https://cloudflare-mfe-module-registry-service.suncoast.systems',
+                'defaultChannel', 'preview',
+                'requestTimeoutMs', 35000
+              )
+            ),
+            'async', jsonb_build_object(
+              'mode', 'none',
+              'requestChannel', '',
+              'responseChannel', '',
+              'correlationIdPath', 'requestId'
+            ),
+            'input', jsonb_build_object(
+              'experience', 'waitlist',
+              'presentation', 'inline',
+              'eyebrow', source_content->>'eyebrow',
+              'heading', source_content->>'title',
+              'description', source_content->>'description',
+              'emailLabel', source_content->>'email_label',
+              'emailPlaceholder', source_content->>'email_placeholder',
+              'submitLabel', source_content->>'button_label',
+              'privacyNotice', source_content->>'privacy_text'
+            ),
+            'channel', 'preview',
+            'preload', false,
+            'sandbox', true,
+            'secured', false,
+            'version', new_version,
+            'security', jsonb_build_object('enabled', false, 'hideWhenUnauthorized', false),
+            'routeBase', '',
+            'entryExport', 'mount',
+            'manifestUrl', registry_base || new_version || '/manifest.json',
+            'registryKey', 'mfe-participate',
+            'requiredRole', '',
+            'mountStrategy', 'module',
+            'unauthorizedMessage', '',
+            'hideWhenUnauthorized', false
+          );
+
+          SELECT count(*)
+            INTO module_conflict_count
+            FROM cms_block_module bm
+           WHERE bm.id=target.item_id::uuid;
+
+          IF module_conflict_count <> 0 THEN
+            RAISE EXCEPTION 'Participation inline block: % module id is already owned by another record', target.slug;
+          END IF;
+
+          INSERT INTO cms_block_module (
+            id, status, sort, module_provider, module_key, props_json,
+            site_key, release_channel, page_slug, refresh_target,
+            date_created, date_updated
+          ) VALUES (
+            target.item_id::uuid, 'published', source_sort, 'mfe', 'mfe-generic-remote', desired_props,
+            'external', 'preview', target.slug, 'preview',
+            now(), now()
+          );
+
+          UPDATE cms_page_blocks
+             SET collection='cms_block_module',
+                 date_updated=now()
+           WHERE id=target.page_block_id::uuid
+             AND page_id=target.page_id::uuid
+             AND collection='cms_block_content_ref'
+             AND item=target.item_id;
+        ELSE
+          SELECT count(*)
+            INTO invalid_count
+            FROM cms_block_module bm
+           WHERE bm.id=target.item_id::uuid
+             AND bm.status='published'
+             AND bm.module_provider='mfe'
+             AND bm.module_key='mfe-generic-remote'
+             AND bm.site_key='external'
+             AND bm.release_channel='preview'
+             AND bm.page_slug=target.slug
+             AND bm.refresh_target='preview'
+             AND bm.props_json->>'registryKey'='mfe-participate'
+             AND bm.props_json->>'channel'='preview'
+             AND bm.props_json#>>'{input,experience}'='waitlist'
+             AND bm.props_json#>>'{input,presentation}'='inline'
+             AND (
+                  (bm.props_json->>'version'=old_version
+                   AND bm.props_json->>'manifestUrl'=registry_base || old_version || '/manifest.json')
+                  OR
+                  (bm.props_json->>'version'=new_version
+                   AND bm.props_json->>'manifestUrl'=registry_base || new_version || '/manifest.json')
+                );
+
+          IF invalid_count IS DISTINCT FROM 1 THEN
+            RAISE EXCEPTION 'Participation inline block: % module differs from the approved contract', target.slug;
+          END IF;
+        END IF;
+
+        UPDATE cms_block_module
+           SET props_json=jsonb_set(
+                 jsonb_set(props_json, '{version}', to_jsonb(new_version), false),
+                 '{manifestUrl}',
+                 to_jsonb(registry_base || new_version || '/manifest.json'),
+                 false
+               ),
+               date_updated=now()
+         WHERE id=target.item_id::uuid
+           AND props_json->>'version'=old_version
+           AND props_json->>'manifestUrl'=registry_base || old_version || '/manifest.json';
+
+        SELECT count(*)
+          INTO invalid_count
+          FROM cms_page_blocks pb
+          JOIN cms_block_module bm
+            ON pb.collection='cms_block_module'
+           AND pb.item=bm.id::text
+         WHERE pb.id=target.page_block_id::uuid
+           AND pb.page_id=target.page_id::uuid
+           AND pb.item=target.item_id
+           AND bm.id=target.item_id::uuid
+           AND bm.status='published'
+           AND bm.module_provider='mfe'
+           AND bm.module_key='mfe-generic-remote'
+           AND bm.props_json->>'registryKey'='mfe-participate'
+           AND bm.props_json->>'channel'='preview'
+           AND bm.props_json->>'version'=new_version
+           AND bm.props_json->>'manifestUrl'=registry_base || new_version || '/manifest.json'
+           AND bm.props_json#>>'{input,experience}'='waitlist'
+           AND bm.props_json#>>'{input,presentation}'='inline'
+           AND jsonb_typeof(bm.props_json#>'{input}')='object'
+           AND (bm.props_json#>'{input}') ?& ARRAY[
+                'eyebrow','heading','description','emailLabel',
+                'emailPlaceholder','submitLabel','privacyNotice'
+              ]
+           AND bm.site_key='external'
+           AND bm.release_channel='preview'
+           AND bm.page_slug=target.slug
+           AND bm.refresh_target='preview';
+
+        IF invalid_count IS DISTINCT FROM 1 THEN
+          RAISE EXCEPTION 'Participation inline block: % did not reconcile', target.slug;
+        END IF;
+      END LOOP;
+
+      RAISE NOTICE 'Participation preview bundle: reconciled 4 page modules and 2 inline waitlist blocks to %', new_version;
     END
     $participation_bundle$;
     PARTICIPATION_BUNDLE_SQL
