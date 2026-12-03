@@ -1002,7 +1002,8 @@ data:
         AND lower(btrim(coalesce(function_config#>>'{outbound,service}',''))) IN (
           'cms_updates',
           'cms_products',
-          'cms_changelog'
+          'cms_changelog',
+          'notification_enrollment'
         );
       GET DIAGNOSTICS migrated_outbound_count = ROW_COUNT;
 
@@ -1023,7 +1024,8 @@ data:
         AND lower(btrim(coalesce(function_config#>>'{outbound,service}',''))) IN (
           'cms_updates',
           'cms_products',
-          'cms_changelog'
+          'cms_changelog',
+          'notification_enrollment'
         )
       );
       IF remaining_supported_legacy_count<>0 THEN
@@ -1044,12 +1046,15 @@ data:
     DO $participation_bundle$
     DECLARE
       expected_slugs text[] := ARRAY['waitlist','subscribe','feedback','contact'];
-      old_version constant text := 'sha-71903aefc419';
-      new_version constant text := 'sha-de61d0b909b2';
+      old_version constant text := 'sha-de61d0b909b2';
+      new_version constant text := 'sha-b7871cd72347';
       registry_base constant text := 'https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/';
+      enrollment_token constant text := 'system.participation_enrollment';
+      enrollment_config constant jsonb := '{"outbound":{"service":"notification_enrollment","authentication":"service","query":{}}}'::jsonb;
       target_count integer;
       invalid_count integer;
       module_conflict_count integer;
+      fn cms_template_functions%ROWTYPE;
       target record;
       block_collection text;
       block_item text;
@@ -1061,8 +1066,31 @@ data:
          OR to_regclass('directus.cms_page_blocks') IS NULL
          OR to_regclass('directus.cms_block_module') IS NULL
          OR to_regclass('directus.cms_block_content_ref') IS NULL
-         OR to_regclass('directus.cms_content_items') IS NULL THEN
+         OR to_regclass('directus.cms_content_items') IS NULL
+         OR to_regclass('directus.cms_template_functions') IS NULL THEN
         RAISE EXCEPTION 'Participation preview bundle: required CMS tables are missing';
+      END IF;
+
+      SELECT count(*)
+        INTO invalid_count
+        FROM cms_pages p
+        JOIN cms_page_blocks pb
+          ON pb.page_id=p.id
+         AND pb.collection='cms_block_module'
+        JOIN cms_block_module bm ON pb.item=bm.id::text
+       WHERE p.site_key='external'
+         AND p.release_channel='preview'
+         AND p.slug IN ('waitlist','subscribe')
+         AND bm.props_json ? '__serverStateBindings'
+         AND (
+           jsonb_typeof(bm.props_json->'__serverStateBindings') IS DISTINCT FROM 'object'
+           OR (
+             bm.props_json#>>'{__serverStateBindings,input.initialEnrollment}' IS NOT NULL
+             AND bm.props_json#>>'{__serverStateBindings,input.initialEnrollment}' IS DISTINCT FROM enrollment_token
+           )
+         );
+      IF invalid_count <> 0 THEN
+        RAISE EXCEPTION 'Participation preview bundle: % standalone enrollment bindings conflict with the approved token', invalid_count;
       END IF;
 
       SELECT count(*), count(*) FILTER (
@@ -1120,6 +1148,24 @@ data:
          AND bm.props_json->>'version'=old_version
          AND bm.props_json->>'manifestUrl'=registry_base || old_version || '/manifest.json';
 
+      UPDATE cms_block_module bm
+         SET props_json=jsonb_set(
+               bm.props_json,
+               '{__serverStateBindings}',
+               coalesce(bm.props_json->'__serverStateBindings','{}'::jsonb)
+                 || jsonb_build_object('input.initialEnrollment', enrollment_token),
+               true
+             ),
+             date_updated=now()
+        FROM cms_page_blocks pb
+        JOIN cms_pages p ON p.id=pb.page_id
+       WHERE pb.collection='cms_block_module'
+         AND pb.item=bm.id::text
+         AND p.site_key='external'
+         AND p.release_channel='preview'
+         AND p.slug IN ('waitlist','subscribe')
+         AND bm.props_json#>>'{__serverStateBindings,input.initialEnrollment}' IS DISTINCT FROM enrollment_token;
+
       SELECT count(*)
         INTO invalid_count
         FROM cms_pages p
@@ -1131,7 +1177,11 @@ data:
          AND p.release_channel='preview'
          AND p.slug=ANY(expected_slugs)
          AND (bm.props_json->>'version' IS DISTINCT FROM new_version
-           OR bm.props_json->>'manifestUrl' IS DISTINCT FROM registry_base || new_version || '/manifest.json');
+           OR bm.props_json->>'manifestUrl' IS DISTINCT FROM registry_base || new_version || '/manifest.json'
+           OR (
+             p.slug IN ('waitlist','subscribe')
+             AND bm.props_json#>>'{__serverStateBindings,input.initialEnrollment}' IS DISTINCT FROM enrollment_token
+           ));
 
       IF invalid_count <> 0 THEN
         RAISE EXCEPTION 'Participation preview bundle: % target blocks did not reconcile', invalid_count;
@@ -1230,6 +1280,9 @@ data:
               'submitLabel', source_content->>'button_label',
               'privacyNotice', source_content->>'privacy_text'
             ),
+            '__serverStateBindings', jsonb_build_object(
+              'input.initialEnrollment', enrollment_token
+            ),
             'channel', 'preview',
             'preload', false,
             'sandbox', true,
@@ -1294,6 +1347,16 @@ data:
                   OR
                   (bm.props_json->>'version'=new_version
                    AND bm.props_json->>'manifestUrl'=registry_base || new_version || '/manifest.json')
+                )
+             AND (
+                  NOT (bm.props_json ? '__serverStateBindings')
+                  OR (
+                    jsonb_typeof(bm.props_json->'__serverStateBindings')='object'
+                    AND (
+                      bm.props_json#>>'{__serverStateBindings,input.initialEnrollment}' IS NULL
+                      OR bm.props_json#>>'{__serverStateBindings,input.initialEnrollment}'=enrollment_token
+                    )
+                  )
                 );
 
           IF invalid_count IS DISTINCT FROM 1 THEN
@@ -1312,6 +1375,18 @@ data:
          WHERE id=target.item_id::uuid
            AND props_json->>'version'=old_version
            AND props_json->>'manifestUrl'=registry_base || old_version || '/manifest.json';
+
+        UPDATE cms_block_module
+           SET props_json=jsonb_set(
+                 props_json,
+                 '{__serverStateBindings}',
+                 coalesce(props_json->'__serverStateBindings','{}'::jsonb)
+                   || jsonb_build_object('input.initialEnrollment', enrollment_token),
+                 true
+               ),
+               date_updated=now()
+         WHERE id=target.item_id::uuid
+           AND props_json#>>'{__serverStateBindings,input.initialEnrollment}' IS DISTINCT FROM enrollment_token;
 
         SELECT count(*)
           INTO invalid_count
@@ -1332,6 +1407,7 @@ data:
            AND bm.props_json->>'manifestUrl'=registry_base || new_version || '/manifest.json'
            AND bm.props_json#>>'{input,experience}'='waitlist'
            AND bm.props_json#>>'{input,presentation}'='inline'
+           AND bm.props_json#>>'{__serverStateBindings,input.initialEnrollment}'=enrollment_token
            AND jsonb_typeof(bm.props_json#>'{input}')='object'
            AND (bm.props_json#>'{input}') ?& ARRAY[
                 'eyebrow','heading','description','emailLabel',
@@ -1347,7 +1423,35 @@ data:
         END IF;
       END LOOP;
 
-      RAISE NOTICE 'Participation preview bundle: reconciled 4 page modules and 2 inline waitlist blocks to %', new_version;
+      SELECT * INTO fn
+        FROM cms_template_functions
+       WHERE token_key=enrollment_token
+         AND site_key='external'
+         AND release_channel='preview';
+      IF FOUND THEN
+        IF fn.function_kind IS DISTINCT FROM 'runtime'
+           OR fn.handler_key IS DISTINCT FROM 'outbound.notification_enrollment'
+           OR fn.function_config IS DISTINCT FROM enrollment_config
+           OR fn.status IS DISTINCT FROM 'published'
+           OR fn.review_status IS DISTINCT FROM 'approved'
+           OR fn.output_type IS DISTINCT FROM 'json' THEN
+          RAISE EXCEPTION 'Participation preview bundle: existing enrollment function has incompatible configuration';
+        END IF;
+      ELSE
+        INSERT INTO cms_template_functions(
+          id,token_key,name,status,function_kind,handler_key,function_config,
+          output_type,description,review_status,reviewed_by,reviewed_at,
+          site_key,release_channel,refresh_target,date_created,date_updated
+        ) VALUES (
+          md5('suncoast-participation-preview:system.participation_enrollment')::uuid,
+          enrollment_token,'Participation Enrollment SSR','published','runtime',
+          'outbound.notification_enrollment',enrollment_config,'json',
+          'Browser-owned waitlist and update enrollment state resolved by the shared Cloudflare SSR runtime.',
+          'approved','postschema',now(),'external','preview','preview',now(),now()
+        );
+      END IF;
+
+      RAISE NOTICE 'Participation preview bundle: reconciled 4 page modules, 2 inline waitlist blocks, and server enrollment state to %', new_version;
     END
     $participation_bundle$;
     PARTICIPATION_BUNDLE_SQL
