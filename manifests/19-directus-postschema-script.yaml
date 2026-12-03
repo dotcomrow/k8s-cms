@@ -10501,6 +10501,7 @@ data:
       validation_subscription_status_choices_json="$(jq -nc '[
         {"text":"Active","value":"active"},
         {"text":"Processed","value":"processed"},
+        {"text":"Cancelled","value":"cancelled"},
         {"text":"Failed","value":"failed"}
       ]')"
       validation_subscription_status_options_json="$(_record_editor_options_json "${validation_subscription_status_choices_json}" false)"
