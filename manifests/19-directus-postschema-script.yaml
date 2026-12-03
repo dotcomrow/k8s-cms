@@ -4775,8 +4775,8 @@ data:
          token_key TEXT NOT NULL, \
          name TEXT NULL, \
          status TEXT NOT NULL DEFAULT 'draft', \
-         function_kind TEXT NOT NULL DEFAULT 'builtin', \
-         handler_key TEXT NOT NULL DEFAULT 'current_year', \
+         function_kind TEXT NOT NULL DEFAULT 'runtime', \
+         handler_key TEXT NOT NULL DEFAULT 'builtin.current_year', \
          function_config JSONB NOT NULL DEFAULT '{}'::jsonb, \
          output_type TEXT NOT NULL DEFAULT 'text', \
          description TEXT NULL, \
@@ -4809,8 +4809,8 @@ data:
        ALTER TABLE IF EXISTS cms_template_functions ADD COLUMN IF NOT EXISTS date_updated TIMESTAMPTZ; \
        ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN token_key DROP NOT NULL; \
        ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN status SET DEFAULT 'draft'; \
-       ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN function_kind SET DEFAULT 'builtin'; \
-       ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN handler_key SET DEFAULT 'current_year'; \
+       ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN function_kind SET DEFAULT 'runtime'; \
+       ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN handler_key SET DEFAULT 'builtin.current_year'; \
        ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN function_config SET DEFAULT '{}'::jsonb; \
        ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN output_type SET DEFAULT 'text'; \
        ALTER TABLE IF EXISTS cms_template_functions ALTER COLUMN review_status SET DEFAULT 'pending'; \
@@ -5299,11 +5299,11 @@ data:
           tokens.token_key,
           tokens.name,
           'published',
-          'builtin',
-          'current_year',
+          'runtime',
+          'builtin.current_year',
           '{}'::jsonb,
           'text',
-          'Returns the current four-digit year from the shell runtime clock.',
+          'Returns the current four-digit year from the shared Cloudflare SSR runtime clock.',
           NULL,
           'approved',
           'postschema',
@@ -7240,14 +7240,14 @@ data:
       parent_block_note="Optional: nest this block under a template-ref block on the same page."
       group_tag_note="Optional editor grouping tag (for example: hero, onboarding, checkout-step-1). Blocks with the same tag can be filtered together."
       template_function_token_key_note="Generated token used in templates, for example {{system.year}}. This is filled after save and is read-only in the editor. Generated values use the system. prefix; the first character after the prefix is a letter or underscore, followed by letters, numbers, underscore, hyphen, or dot."
-      template_function_handler_key_note="Built-in handler to execute when Function Kind is Built-in. This field is hidden for JavaScript and outbound API functions. The dropdown values are the only built-in handlers supported by the shell."
-      template_function_kind_note="Choose how the shell resolves this macro. Built-in uses a shell handler; JavaScript runs through the approved Worker Loader path; Outbound API uses a reviewed, server-owned allowlist and never accepts arbitrary URLs or credentials."
+      template_function_handler_key_note="GitHub-authored handler registered by the shared cloudflare-ssr-functions Worker, for example builtin.current_year or outbound.cms_products. New handler identifiers do not require a shell release."
+      template_function_kind_note="Shared Runtime delegates this token through the shell's generic private service binding to the independently deployed cloudflare-ssr-functions Worker."
       template_function_output_type_note="Expected return type for editor/documentation purposes. Template rendering stringifies text, number, and boolean values."
-      template_function_source_note="JavaScript source used only when Function Kind is JavaScript. Accepts an expression, a function/arrow function that receives context, or a statement body. Context includes tokenKey, config, siteKey, releaseChannel, now, and system."
-      template_function_review_status_note="Approval state for JavaScript and outbound API functions. These functions execute only when Review Status is Approved; built-in handlers do not use this field."
-      template_function_reviewed_by_note="Reviewer identifier for JavaScript and outbound API functions. Choices are system-managed and include existing reviewer values found in cms_template_functions."
-      template_function_reviewed_at_note="Review timestamp for JavaScript and outbound API functions. Use this to record when the function was approved or rejected."
-      template_function_config_note="Configuration JSON. JavaScript receives it as context.config. Outbound API functions use an approved SSR service: cms_updates for update filters, or cms_products with app_key, site_key, release_channel, and limit. For built-in Static Text, set { \"value\": \"Text to render\" }."
+      template_function_source_note="Retired legacy field. Executable function source is reviewed and deployed from the cloudflare-ssr-functions GitHub repository, not stored in Directus."
+      template_function_review_status_note="Approval state for this runtime binding. Only Approved functions execute."
+      template_function_reviewed_by_note="Reviewer identifier for this runtime binding. Choices include existing reviewer values found in cms_template_functions."
+      template_function_reviewed_at_note="Review timestamp for this runtime binding."
+      template_function_config_note="Handler configuration JSON. Request expressions may reference @root.page or @root.request. URLs, credentials, and executable source are not accepted here."
       page_blocks_relation_note="Page Actions & Blocks: copy this page, add blocks, and edit the grouped/searchable block tree."
       internal_metadata_note="Managed automatically from page/block context."
       date_created_note="System-managed timestamp for when this page was created."
@@ -7288,8 +7288,8 @@ data:
       release_channel_choices_json="$(jq -nc '[ {"text":"Preview","value":"preview","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Prod","value":"prod","foreground":"#92400E","background":"#FEF3C7"} ]')"
       theme_mode_choices_json="$(jq -nc '[ {"text":"Auto (System)","value":"auto","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Light","value":"light","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Dark","value":"dark","foreground":"#92400E","background":"#FEF3C7"} ]')"
       layout_chrome_choices_json="$(jq -nc '[ {"text":"Carded panels","value":"carded","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Bare sections","value":"bare","foreground":"#065F46","background":"#D1FAE5"} ]')"
-      template_function_handler_key_choices_json="$(jq -nc '[ {"text":"Current Year","value":"current_year","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Current ISO Date","value":"current_iso_date","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Current ISO Datetime","value":"current_iso_datetime","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Site Key","value":"site_key","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Release Channel","value":"release_channel","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Static Text","value":"static_text","foreground":"#92400E","background":"#FEF3C7"} ]')"
-      template_function_kind_choices_json="$(jq -nc '[ {"text":"Built-in Handler","value":"builtin","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Approved JavaScript","value":"javascript","foreground":"#92400E","background":"#FEF3C7"}, {"text":"Approved Outbound API","value":"outbound","foreground":"#5B21B6","background":"#EDE9FE"} ]')"
+      template_function_handler_key_choices_json="$(jq -nc '[ {"text":"Current Year","value":"builtin.current_year","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Current ISO Date","value":"builtin.current_iso_date","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Current ISO Datetime","value":"builtin.current_iso_datetime","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Site Key","value":"builtin.site_key","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Release Channel","value":"builtin.release_channel","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Static Text","value":"builtin.static_text","foreground":"#92400E","background":"#FEF3C7"}, {"text":"CMS Updates","value":"outbound.cms_updates","foreground":"#5B21B6","background":"#EDE9FE"}, {"text":"CMS Products","value":"outbound.cms_products","foreground":"#5B21B6","background":"#EDE9FE"}, {"text":"CMS Changelog","value":"outbound.cms_changelog","foreground":"#5B21B6","background":"#EDE9FE"} ]')"
+      template_function_kind_choices_json="$(jq -nc '[ {"text":"Shared Cloudflare Runtime","value":"runtime","foreground":"#1D4ED8","background":"#DBEAFE"} ]')"
       template_function_output_type_choices_json="$(jq -nc '[ {"text":"Text","value":"text","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Number","value":"number","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Boolean","value":"boolean","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"JSON","value":"json","foreground":"#92400E","background":"#FEF3C7"} ]')"
       template_function_review_status_choices_json="$(jq -nc '[ {"text":"Pending Review","value":"pending","foreground":"#4B5563","background":"#F3F4F6"}, {"text":"Approved","value":"approved","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Rejected","value":"rejected","foreground":"#991B1B","background":"#FEE2E2"} ]')"
       template_function_reviewed_by_choices_json="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
@@ -7341,7 +7341,7 @@ data:
       theme_mode_display_options_json="$(jq -nc --argjson choices "${theme_mode_choices_json}" '{choices:$choices}')"
       layout_chrome_options_json="$(jq -nc --argjson choices "${layout_chrome_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
       template_function_token_key_options_json="$(jq -nc '{placeholder:"system.my-token"}')"
-      template_function_handler_key_options_json="$(jq -nc --argjson choices "${template_function_handler_key_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
+      template_function_handler_key_options_json="$(jq -nc --argjson choices "${template_function_handler_key_choices_json}" '{choices:$choices,allowOther:true,allowNone:false}')"
       template_function_handler_key_display_options_json="$(jq -nc --argjson choices "${template_function_handler_key_choices_json}" '{choices:$choices}')"
       template_function_kind_options_json="$(jq -nc --argjson choices "${template_function_kind_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
       template_function_kind_display_options_json="$(jq -nc --argjson choices "${template_function_kind_choices_json}" '{choices:$choices}')"
@@ -7362,10 +7362,10 @@ data:
       translation_language_tags_options_json="$(jq -nc '{placeholder:"Add language codes, e.g. es, fr-CA",allowOther:true,allowDuplicates:false}')"
       translation_rules_placeholder_json="$(jq -n '[{"path":"$.brandName","translation_enabled":false},{"path":"$.cta.label","excluded_languages":["ja","ko"]},{"path":"$.hero.headline","prewarm_languages":["es","fr-CA"]},{"path":"$.legal.disclaimer","translation_enabled":true,"excluded_languages":["zh-CN"],"prewarm_languages":["de"]},{"path":"$","excluded_languages":["ar"]}]')"
       translation_rules_options_json="$(jq -nc --arg placeholder "${translation_rules_placeholder_json}" '{language:"json",lineNumber:true,placeholder:$placeholder}')"
-      template_function_builtin_only_conditions_json="$(jq -nc '[{"name":"Built-in functions only","rule":{"function_kind":{"_neq":"builtin"}},"hidden":true}]')"
+      template_function_builtin_only_conditions_json="$(jq -nc '[{"name":"Shared runtime functions only","rule":{"function_kind":{"_neq":"runtime"}},"hidden":true}]')"
       template_function_javascript_only_conditions_json="$(jq -nc '[{"name":"JavaScript functions only","rule":{"function_kind":{"_neq":"javascript"}},"hidden":true}]')"
-      template_function_approval_conditions_json="$(jq -nc '[{"name":"Hide for built-in functions","rule":{"_and":[{"function_kind":{"_neq":"javascript"}},{"function_kind":{"_neq":"outbound"}}]},"hidden":true},{"name":"Required for JavaScript and outbound functions","rule":{"_or":[{"function_kind":{"_eq":"javascript"}},{"function_kind":{"_eq":"outbound"}}]},"required":true}]')"
-      template_function_config_conditions_json="$(jq -nc '[{"name":"JavaScript, outbound, or static text config only","rule":{"_and":[{"function_kind":{"_neq":"javascript"}},{"function_kind":{"_neq":"outbound"}},{"handler_key":{"_neq":"static_text"}}]},"hidden":true}]')"
+      template_function_approval_conditions_json="$(jq -nc '[{"name":"Shared runtime functions only","rule":{"function_kind":{"_neq":"runtime"}},"hidden":true},{"name":"Required for shared runtime functions","rule":{"function_kind":{"_eq":"runtime"}},"required":true}]')"
+      template_function_config_conditions_json="$(jq -nc '[{"name":"Shared runtime functions only","rule":{"function_kind":{"_neq":"runtime"}},"hidden":true}]')"
       analytics_openobserve_rum_config_options_json="$(jq -nc '{language:"json",lineNumber:true,template:"{}"}')"
       widget_dock_position_options_json="$(jq -nc --argjson choices "${widget_dock_position_choices_json}" '{choices:$choices,allowOther:false,allowNone:false}')"
       widget_dock_position_display_options_json="$(jq -nc --argjson choices "${widget_dock_position_choices_json}" '{choices:$choices}')"
@@ -13472,6 +13472,14 @@ data:
       END
       \$\$;" "reconcile CMS Updates tag relationships" 12; then
       echo "⚠️ Could not reconcile CMS Updates tag relationships."
+    fi
+
+    # Normalize supported legacy registrations before targeted bindings verify
+    # their fully qualified handler names. Unknown/custom handlers are retained.
+    if command -v run_template_function_runtime_migration >/dev/null 2>&1; then
+      if ! run_template_function_runtime_migration; then
+        echo "WARNING: Template function shared-runtime migration not applied; inspect targeted migration logs."
+      fi
     fi
 
     # Bind only the existing external preview Changelog content. Do not block

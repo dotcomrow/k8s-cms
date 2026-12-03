@@ -21,8 +21,8 @@ BEGIN
     SELECT 1 FROM cms_template_functions
     WHERE token_key='system.product_catalog'
       AND site_key='external' AND release_channel='preview'
-      AND status='published' AND function_kind='outbound'
-      AND handler_key='cms_products' AND output_type='json'
+      AND status='published' AND function_kind='runtime'
+      AND handler_key='outbound.cms_products' AND output_type='json'
       AND review_status='approved'
       AND function_config->'outbound'->>'service'='cms_products'
       AND function_config->'outbound'->>'authentication'='service'
