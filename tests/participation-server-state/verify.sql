@@ -6,8 +6,8 @@ DECLARE
 BEGIN
   SELECT count(*) INTO count_value
   FROM cms_block_module
-  WHERE props_json->>'version'='sha-b7871cd72347'
-    AND props_json->>'manifestUrl'='https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-b7871cd72347/manifest.json';
+  WHERE props_json->>'version'='sha-d33d39025f43'
+    AND props_json->>'manifestUrl'='https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-d33d39025f43/manifest.json';
   IF count_value <> 6 THEN
     RAISE EXCEPTION 'Expected six modules on the new immutable version, found %', count_value;
   END IF;

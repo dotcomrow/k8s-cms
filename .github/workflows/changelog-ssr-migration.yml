@@ -105,4 +105,4 @@ jobs:
           psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; UPDATE cms_block_module SET props_json=jsonb_set(props_json,'{__serverStateBindings}','{\"input.initialEnrollment\":\"system.other\"}'::jsonb,true) WHERE page_slug='waitlist';"
           if psql -v ON_ERROR_STOP=1 -f /tmp/participation-server-state-run.sql; then echo 'Expected migration to reject conflicting binding'; exit 1; fi
           test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
-          test "$(psql -Atc "SELECT count(*) FROM directus.cms_block_module WHERE props_json->>'version'='sha-de61d0b909b2'")" = 6
+          test "$(psql -Atc "SELECT count(*) FROM directus.cms_block_module WHERE props_json->>'version'='sha-b7871cd72347'")" = 6

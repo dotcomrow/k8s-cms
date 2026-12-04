@@ -1046,8 +1046,8 @@ data:
     DO $participation_bundle$
     DECLARE
       expected_slugs text[] := ARRAY['waitlist','subscribe','feedback','contact'];
-      old_version constant text := 'sha-de61d0b909b2';
-      new_version constant text := 'sha-b7871cd72347';
+      old_version constant text := 'sha-b7871cd72347';
+      new_version constant text := 'sha-d33d39025f43';
       registry_base constant text := 'https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/';
       enrollment_token constant text := 'system.participation_enrollment';
       enrollment_config constant jsonb := '{"outbound":{"service":"notification_enrollment","authentication":"service","query":{}}}'::jsonb;
