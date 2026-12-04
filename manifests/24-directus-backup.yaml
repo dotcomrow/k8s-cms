@@ -633,6 +633,18 @@ spec:
           serviceAccountName: directus
           restartPolicy: Never
           terminationGracePeriodSeconds: 30
+          # The uploads PV is an external NFS export. Co-locate the backup with
+          # a Directus pod so Kubernetes only selects a node that has already
+          # mounted the same claim successfully. This avoids intermittent
+          # FailedMount loops on an otherwise healthy but unproven node without
+          # pinning the backup to a specific hostname or node pool.
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      app: directus
+                  topologyKey: kubernetes.io/hostname
           securityContext:
             seccompProfile:
               type: RuntimeDefault

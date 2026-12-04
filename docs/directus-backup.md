@@ -1,13 +1,13 @@
 # Application PostgreSQL and Directus uploads backup
 
 The `directus-full-backup` CronJob creates portable PostgreSQL custom-format
-dumps for the `directus`, `espocrm`, `openwebui`, and `suncoast_crm`
+dumps for the `directus`, `espocrm`, `openwebui`, `suncoast_crm`, and `research`
 application databases, plus a compressed archive of Directus uploads. It
 verifies every database and upload artifact before promoting a backup in
 Google Cloud Storage.
 
 Each database dump is transactionally consistent with its own exported
-snapshot. The four databases are captured sequentially, so the backup is not a
+snapshot. The five databases are captured sequentially, so the backup is not a
 single cross-database transaction. The backup does not contain PostgreSQL
 global roles, tablespaces, host configuration, or non-Directus application
 file storage. Application bootstrap must recreate roles and privileges before
@@ -23,12 +23,12 @@ those values as a namespaced Kubernetes Secret.
 
 The job connects through the same Oracle VM SSH path used by
 `vm-stats-service`. PostgreSQL is read only from the backup job. Verification
-uses an isolated PostgreSQL 16.15 sidecar in the Job pod.
+uses an isolated PostgreSQL 18.7 sidecar in the Job pod.
 
-The Vault bootstrap copies only the three additional application database
+The Vault bootstrap copies only the four additional application database
 passwords into `secret/directus-backup-databases`. A dedicated Kubernetes auth
 role can read only that Vault path. The `directus-backup-vault` SecretStore and
-`directus-backup-databases` ExternalSecret materialize exactly the three
+`directus-backup-databases` ExternalSecret materialize exactly the four
 password keys needed by the backup job; the job does not receive access to the
 broader CRM or OpenWebUI source secrets.
 
@@ -40,9 +40,15 @@ broader CRM or OpenWebUI source secrets.
 - Later retention: set `RETENTION_COUNT` to `1` only after a backup has been
   manually restored and approved
 
+The Job has required pod affinity to `app: directus` on
+`kubernetes.io/hostname`. Directus and the backup mount the same external NFS
+uploads claim, so this makes the scheduler choose a node where the live
+Directus pod has already mounted that claim. The rule intentionally follows
+Directus rather than pinning the backup to a hostname or excluding a node pool.
+
 Retention rotation occurs only after all of these steps succeed:
 
-1. `pg_dump` completes for all four application databases.
+1. `pg_dump` completes for all five application databases.
 2. `pg_restore --list` reads every archive.
 3. Each dump restores into a separate isolated verification database.
 4. Every restored table row count matches its source database at the exact
@@ -152,7 +158,7 @@ tar -xzf uploads.tar.gz -C uploads-restored
 ```
 
 `directus.dump` remains at the run root for backward compatibility.
-`databases.tar.gz` contains all four verified dumps and their per-database
+`databases.tar.gz` contains all five verified dumps and their per-database
 restore lists, source/restored row counts, manifests, and checksums:
 
 ```text
@@ -161,6 +167,7 @@ databases/
   espocrm/espocrm.dump
   openwebui/openwebui.dump
   suncoast_crm/suncoast_crm.dump
+  research/research.dump
   SHA256SUMS
 ```
 
