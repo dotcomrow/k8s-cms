@@ -95,8 +95,8 @@ SELECT
   jsonb_build_object(
     'registryKey','mfe-participate',
     'channel','preview',
-    'version','sha-de61d0b909b2',
-    'manifestUrl','https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-de61d0b909b2/manifest.json',
+    'version','sha-b7871cd72347',
+    'manifestUrl','https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-b7871cd72347/manifest.json',
     'input',jsonb_build_object('experience',slug,'presentation','page','heading','Preserved ' || slug)
   ),
   'external','preview',slug,'preview',now(),now()
@@ -119,8 +119,8 @@ INSERT INTO cms_block_module(
   id,status,sort,module_provider,module_key,props_json,site_key,release_channel,page_slug,refresh_target,date_created,date_updated
 ) VALUES
   ('09d676c9-5401-4e60-9cc8-d788f162f8b2','published',10,'mfe','mfe-generic-remote',
-   '{"registryKey":"mfe-participate","channel":"preview","version":"sha-de61d0b909b2","manifestUrl":"https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-de61d0b909b2/manifest.json","input":{"experience":"waitlist","presentation":"inline","eyebrow":"Stay informed","heading":"Updates","description":"Preserved description","emailLabel":"Email","emailPlaceholder":"you@example.com","submitLabel":"Subscribe","privacyNotice":"Preserved privacy"}}',
+   '{"registryKey":"mfe-participate","channel":"preview","version":"sha-b7871cd72347","manifestUrl":"https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-b7871cd72347/manifest.json","input":{"experience":"waitlist","presentation":"inline","eyebrow":"Stay informed","heading":"Updates","description":"Preserved description","emailLabel":"Email","emailPlaceholder":"you@example.com","submitLabel":"Subscribe","privacyNotice":"Preserved privacy"}}',
    'external','preview','changelog','preview',now(),now()),
   ('e17820f2-ef97-41d1-8bb5-ecb211486a7a','published',10,'mfe','mfe-generic-remote',
-   '{"registryKey":"mfe-participate","channel":"preview","version":"sha-de61d0b909b2","manifestUrl":"https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-de61d0b909b2/manifest.json","input":{"experience":"waitlist","presentation":"inline","eyebrow":"Stay informed","heading":"Updates","description":"Preserved description","emailLabel":"Email","emailPlaceholder":"you@example.com","submitLabel":"Subscribe","privacyNotice":"Preserved privacy"}}',
+   '{"registryKey":"mfe-participate","channel":"preview","version":"sha-b7871cd72347","manifestUrl":"https://cloudflare-mfe-module-registry-service.suncoast.systems/assets/modules/preview/mfe-participate/sha-b7871cd72347/manifest.json","input":{"experience":"waitlist","presentation":"inline","eyebrow":"Stay informed","heading":"Updates","description":"Preserved description","emailLabel":"Email","emailPlaceholder":"you@example.com","submitLabel":"Subscribe","privacyNotice":"Preserved privacy"}}',
    'external','preview','updates','preview',now(),now());
