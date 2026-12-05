@@ -128,6 +128,48 @@ type CanaryRunResult = {
   steps: CanaryStep[];
 };
 
+type PublicStatus = "operational" | "degraded" | "outage" | "maintenance" | "unknown";
+
+type StatusComponent = {
+  id: string;
+  component_key: string;
+  name: string;
+  description?: string | null;
+  group_key?: string | null;
+  group_label?: string | null;
+  aggregation_mode: string;
+  quorum_percent?: number | null;
+  public_message?: string | null;
+  maintenance_enabled: boolean;
+  maintenance_message?: string | null;
+  maintenance_start?: string | null;
+  maintenance_end?: string | null;
+  sort?: number | null;
+};
+
+type StatusCheck = {
+  id: string;
+  component_id: string | { id?: string };
+  check_key: string;
+  name: string;
+  source_type: string;
+  source_config: JsonRecord;
+  required: boolean;
+  weight: number;
+  timeout_ms: number;
+  freshness_seconds: number;
+  public_message?: string | null;
+  sort?: number | null;
+};
+
+type PublicCheckResult = {
+  status: PublicStatus;
+  checkedAt: string;
+  message: string;
+  required: boolean;
+  weight: number;
+};
+
 type VaultCacheEntry = {
   expiresAt: number;
   value: string;
@@ -391,6 +433,229 @@ async function listRunSteps(runId: string): Promise<CanaryStep[]> {
 async function latestRunForDefinition(definitionKey: string): Promise<CanaryRun | null> {
   const runs = await listRuns(definitionKey, 1);
   return runs[0] ?? null;
+}
+
+async function listStatusComponents(siteKey: string, releaseChannel: string): Promise<StatusComponent[]> {
+  const response = await directusJson<DirectusListResponse<StatusComponent>>(
+    `/items/cms_status_components${queryString({
+      limit: 200,
+      sort: "sort,name",
+      filter: JSON.stringify({
+        status: { _eq: "published" },
+        enabled: { _eq: true },
+        site_key: { _eq: siteKey },
+        release_channel: { _eq: releaseChannel }
+      })
+    })}`
+  );
+  return response.data ?? [];
+}
+
+async function listStatusChecks(): Promise<StatusCheck[]> {
+  const response = await directusJson<DirectusListResponse<StatusCheck>>(
+    `/items/cms_status_checks${queryString({
+      limit: 500,
+      sort: "sort,name",
+      filter: JSON.stringify({ status: { _eq: "published" }, enabled: { _eq: true } })
+    })}`
+  );
+  return response.data ?? [];
+}
+
+function publicStatusFromCanary(run: CanaryRun | null, freshnessSeconds: number): PublicStatus {
+  if (!run?.started_at) {
+    return "unknown";
+  }
+  const observedAt = new Date(run.completed_at || run.started_at).getTime();
+  if (!Number.isFinite(observedAt) || Date.now() - observedAt > freshnessSeconds * 1000) {
+    return "unknown";
+  }
+  if (run.status === "running" || run.severity === "unknown") {
+    return "unknown";
+  }
+  if (run.severity === "critical" || run.status === "failed") {
+    return "outage";
+  }
+  if (run.severity === "warning" || run.status === "skipped") {
+    return "degraded";
+  }
+  return run.severity === "healthy" && run.status === "succeeded" ? "operational" : "unknown";
+}
+
+function readJsonPath(payload: unknown, path: string): unknown {
+  if (!path) {
+    return payload;
+  }
+  return path.split(".").filter(Boolean).reduce<unknown>((value, segment) => {
+    if (Array.isArray(value) && /^\d+$/.test(segment)) {
+      return value[Number(segment)];
+    }
+    return asRecord(value)?.[segment];
+  }, payload);
+}
+
+function isMaintenanceActive(component: StatusComponent): boolean {
+  if (!component.maintenance_enabled) {
+    return false;
+  }
+  const now = Date.now();
+  const start = component.maintenance_start ? new Date(component.maintenance_start).getTime() : Number.NEGATIVE_INFINITY;
+  const end = component.maintenance_end ? new Date(component.maintenance_end).getTime() : Number.POSITIVE_INFINITY;
+  return (!Number.isFinite(start) || now >= start) && (!Number.isFinite(end) || now <= end);
+}
+
+async function resolvePublicCheck(check: StatusCheck): Promise<PublicCheckResult> {
+  const config = asRecord(check.source_config) ?? {};
+  const checkedAt = new Date().toISOString();
+  const base = {
+    checkedAt,
+    required: check.required !== false,
+    weight: Math.max(1, Math.trunc(asNumber(check.weight, 1))),
+    message: asString(check.public_message)
+  };
+  try {
+    if (check.source_type === "manual") {
+      const configured = asString(config.status, "unknown") as PublicStatus;
+      const allowed: PublicStatus[] = ["operational", "degraded", "outage", "maintenance", "unknown"];
+      const status = allowed.includes(configured) ? configured : "unknown";
+      return { ...base, status, message: asString(config.message) || base.message };
+    }
+    if (check.source_type === "runtime_canary") {
+      const definitionKey = asString(config.definition_key) || asString(config.definitionKey);
+      if (!definitionKey) {
+        return { ...base, status: "unknown", message: base.message };
+      }
+      const run = await latestRunForDefinition(definitionKey);
+      return {
+        ...base,
+        status: publicStatusFromCanary(run, Math.max(60, check.freshness_seconds || 1800)),
+        checkedAt: run?.completed_at || run?.started_at || checkedAt,
+        message: base.message
+      };
+    }
+    if (check.source_type === "http" || check.source_type === "http_json") {
+      const url = asString(config.url);
+      if (!/^https?:\/\//i.test(url)) {
+        return { ...base, status: "unknown", message: base.message };
+      }
+      const headers = stringRecord(config.headers);
+      const auth = asString(config.auth, "none");
+      if (auth === "directus") {
+        headers.authorization = `Bearer ${await directusToken()}`;
+      } else if (auth === "internal") {
+        const token = await internalToken();
+        if (token) headers.authorization = `Bearer ${token}`;
+      } else if (auth === "vault") {
+        const token = await vaultValue(asString(config.auth_vault_path), asString(config.auth_vault_key, "token"));
+        headers.authorization = `Bearer ${token}`;
+      }
+      const expectedStatuses = asArray(config.expect_status)
+        .map((entry) => Math.trunc(asNumber(entry, 0)))
+        .filter((entry) => entry >= 100 && entry <= 599);
+      const result = await httpJson<unknown>(url, {
+        method: httpMethod(config.method),
+        headers,
+        body: Object.hasOwn(config, "body") ? config.body : undefined,
+        timeoutMs: clampTimeout(check.timeout_ms, REQUEST_TIMEOUT_MS)
+      });
+      if (!(expectedStatuses.length ? expectedStatuses : [200]).includes(result.statusCode)) {
+        return { ...base, status: "outage", message: base.message };
+      }
+      if (check.source_type === "http_json" && asString(config.json_path)) {
+        const actual = readJsonPath(result.payload, asString(config.json_path));
+        if (Object.hasOwn(config, "expected_value") && JSON.stringify(actual) !== JSON.stringify(config.expected_value)) {
+          return { ...base, status: asString(config.mismatch_status, "outage") === "degraded" ? "degraded" : "outage", message: base.message };
+        }
+      }
+      return { ...base, status: "operational", message: base.message };
+    }
+  } catch {
+    return { ...base, status: "unknown", message: base.message };
+  }
+  return { ...base, status: "unknown", message: base.message };
+}
+
+function aggregatePublicChecks(component: StatusComponent, checks: PublicCheckResult[]): PublicStatus {
+  if (isMaintenanceActive(component)) {
+    return "maintenance";
+  }
+  if (checks.length === 0) {
+    return "unknown";
+  }
+  const required = checks.filter((check) => check.required);
+  const considered = required.length ? required : checks;
+  const mode = asString(component.aggregation_mode, "worst");
+  const good = considered.filter((check) => check.status === "operational");
+  if (mode === "any") {
+    if (good.length > 0) return good.length === considered.length ? "operational" : "degraded";
+    return considered.some((check) => check.status === "outage") ? "outage" : "unknown";
+  }
+  if (mode === "quorum") {
+    const total = considered.reduce((sum, check) => sum + check.weight, 0);
+    const healthy = good.reduce((sum, check) => sum + check.weight, 0);
+    const percent = total > 0 ? healthy * 100 / total : 0;
+    const quorum = Math.max(1, Math.min(100, asNumber(component.quorum_percent, 50)));
+    if (percent >= 100) return "operational";
+    if (percent >= quorum) return "degraded";
+    return considered.some((check) => check.status === "unknown") ? "unknown" : "outage";
+  }
+  if (considered.some((check) => check.status === "outage")) return "outage";
+  if (considered.some((check) => check.status === "degraded")) return "degraded";
+  if (considered.some((check) => check.status === "maintenance")) return "maintenance";
+  if (considered.some((check) => check.status === "unknown")) return "unknown";
+  return "operational";
+}
+
+async function buildPublicSummary(siteKey: string, releaseChannel: string): Promise<JsonRecord> {
+  const [components, checks] = await Promise.all([listStatusComponents(siteKey, releaseChannel), listStatusChecks()]);
+  const resolved = await Promise.all(components.map(async (component) => {
+    const componentChecks = checks.filter((check) => {
+      const id = typeof check.component_id === "string" ? check.component_id : asString(check.component_id?.id);
+      return id === component.id;
+    });
+    const results = await Promise.all(componentChecks.map(resolvePublicCheck));
+    const status = aggregatePublicChecks(component, results);
+    const lastChecked = results.map((result) => result.checkedAt).sort().at(-1) ?? null;
+    const defaultMessages: Record<PublicStatus, string> = {
+      operational: "Operational",
+      degraded: "Degraded performance",
+      outage: "Service disruption",
+      maintenance: "Scheduled maintenance",
+      unknown: "Status unavailable"
+    };
+    return {
+      key: component.component_key,
+      name: component.name,
+      description: component.description || "",
+      group_key: component.group_key || "services",
+      group_label: component.group_label || "Services",
+      status,
+      message: status === "maintenance"
+        ? component.maintenance_message || component.public_message || defaultMessages[status]
+        : component.public_message || results.find((result) => result.status === status)?.message || defaultMessages[status],
+      last_checked_at: lastChecked
+    };
+  }));
+  const statuses = resolved.map((component) => component.status as PublicStatus);
+  const overallStatus: PublicStatus = statuses.includes("outage") ? "outage"
+    : statuses.includes("degraded") ? "degraded"
+      : statuses.includes("maintenance") ? "maintenance"
+        : statuses.includes("unknown") || statuses.length === 0 ? "unknown" : "operational";
+  const count = (status: PublicStatus) => statuses.filter((entry) => entry === status).length;
+  return {
+    ok: true,
+    generated_at: new Date().toISOString(),
+    overall_status: overallStatus,
+    counts: {
+      components: resolved.length,
+      operational: count("operational"),
+      degraded: count("degraded"),
+      outage: count("outage"),
+      maintenance: count("maintenance"),
+      unknown: count("unknown")
+    },
+    components: resolved
+  };
 }
 
 function getStepConfigs(definition: CanaryDefinition): CanaryStepConfig[] {
@@ -769,6 +1034,15 @@ async function handleAction(input: JsonRecord): Promise<unknown> {
     return { ok: true, run: result.run, steps: result.steps, result };
   }
 
+  if (action === "public_summary" || action === "publicsummary") {
+    const siteKey = asString(input.site_key) || asString(input.siteKey, "external");
+    const releaseChannel = asString(input.release_channel) || asString(input.releaseChannel, "preview");
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(siteKey) || !["preview", "prod"].includes(releaseChannel)) {
+      throw Object.assign(new Error("A valid site_key and release_channel are required"), { status: 400 });
+    }
+    return buildPublicSummary(siteKey, releaseChannel);
+  }
+
   return buildSummary();
 }
 
@@ -818,12 +1092,14 @@ const openApiSpec = {
                   input: {
                     type: "object",
                     properties: {
-                      action: { type: "string", enum: ["summary", "definitions", "runs", "run_detail", "trigger"] },
+                      action: { type: "string", enum: ["summary", "definitions", "runs", "run_detail", "trigger", "public_summary"] },
                       definition_key: { type: "string" },
                       run_id: { type: "string" },
                       source: { type: "string", enum: ["manual", "flink"] },
                       request_id: { type: "string" },
-                      limit: { type: "integer" }
+                      limit: { type: "integer" },
+                      site_key: { type: "string" },
+                      release_channel: { type: "string", enum: ["preview", "prod"] }
                     }
                   }
                 }

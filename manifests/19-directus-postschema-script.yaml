@@ -508,6 +508,8 @@ data:
            ('runtime_canary_definitions'), \
            ('runtime_canary_runs'), \
            ('runtime_canary_run_steps'), \
+           ('cms_status_components'), \
+           ('cms_status_checks'), \
            ('cms_template_functions'), \
            ('cms_block_content_ref'), \
            ('cms_layout_templates'), \
@@ -605,6 +607,13 @@ data:
              ('runtime_canary_run_steps','run_id'), \
              ('runtime_canary_run_steps','step_key'), \
              ('runtime_canary_run_steps','status'), \
+             ('cms_status_components','component_key'), \
+             ('cms_status_components','aggregation_mode'), \
+             ('cms_status_components','site_key'), \
+             ('cms_status_components','release_channel'), \
+             ('cms_status_checks','component_id'), \
+             ('cms_status_checks','source_type'), \
+             ('cms_status_checks','source_config'), \
              ('cms_template_functions','token_key'), \
              ('cms_template_functions','handler_key'), \
              ('cms_template_functions','function_kind'), \
@@ -3193,6 +3202,128 @@ data:
       exit 1
     fi
 
+    # Public status components are presentation-safe records. Checks keep their
+    # source details server-side and are resolved only by runtime-status-service.
+    echo "🧱 Ensuring configurable public status registry exists..."
+    if ! _psql_yb_retry "SET search_path TO directus, public; \
+      CREATE TABLE IF NOT EXISTS cms_status_components ( \
+        id UUID PRIMARY KEY, \
+        component_key TEXT NOT NULL, \
+        name TEXT NOT NULL, \
+        description TEXT NULL, \
+        status TEXT NOT NULL DEFAULT 'draft', \
+        enabled BOOLEAN NOT NULL DEFAULT true, \
+        group_key TEXT NULL, \
+        group_label TEXT NULL, \
+        aggregation_mode TEXT NOT NULL DEFAULT 'worst', \
+        quorum_percent INTEGER NOT NULL DEFAULT 50, \
+        public_message TEXT NULL, \
+        maintenance_enabled BOOLEAN NOT NULL DEFAULT false, \
+        maintenance_message TEXT NULL, \
+        maintenance_start TIMESTAMPTZ NULL, \
+        maintenance_end TIMESTAMPTZ NULL, \
+        sort INTEGER NULL, \
+        site_key TEXT NOT NULL DEFAULT 'external', \
+        release_channel TEXT NOT NULL DEFAULT 'preview', \
+        refresh_target TEXT NOT NULL DEFAULT 'both', \
+        date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
+        date_updated TIMESTAMPTZ NULL, \
+        CONSTRAINT cms_status_components_quorum_check CHECK (quorum_percent BETWEEN 1 AND 100), \
+        CONSTRAINT cms_status_components_aggregation_check CHECK (aggregation_mode IN ('worst','any','quorum')) \
+      ); \
+      CREATE TABLE IF NOT EXISTS cms_status_checks ( \
+        id UUID PRIMARY KEY, \
+        component_id UUID NOT NULL, \
+        check_key TEXT NOT NULL, \
+        name TEXT NOT NULL, \
+        status TEXT NOT NULL DEFAULT 'draft', \
+        enabled BOOLEAN NOT NULL DEFAULT true, \
+        source_type TEXT NOT NULL DEFAULT 'http', \
+        source_config JSONB NOT NULL DEFAULT '{}'::jsonb, \
+        required BOOLEAN NOT NULL DEFAULT true, \
+        weight INTEGER NOT NULL DEFAULT 1, \
+        timeout_ms INTEGER NOT NULL DEFAULT 8000, \
+        freshness_seconds INTEGER NOT NULL DEFAULT 1800, \
+        public_message TEXT NULL, \
+        sort INTEGER NULL, \
+        date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
+        date_updated TIMESTAMPTZ NULL, \
+        CONSTRAINT cms_status_checks_source_type_check CHECK (source_type IN ('http','http_json','runtime_canary','manual')), \
+        CONSTRAINT cms_status_checks_weight_check CHECK (weight BETWEEN 1 AND 100), \
+        CONSTRAINT cms_status_checks_timeout_check CHECK (timeout_ms BETWEEN 1000 AND 30000), \
+        CONSTRAINT cms_status_checks_freshness_check CHECK (freshness_seconds BETWEEN 60 AND 2592000) \
+      ); \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS component_key TEXT; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS name TEXT; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS description TEXT; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'draft'; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT true; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS group_key TEXT; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS group_label TEXT; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS aggregation_mode TEXT DEFAULT 'worst'; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS quorum_percent INTEGER DEFAULT 50; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS public_message TEXT; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS maintenance_enabled BOOLEAN DEFAULT false; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS maintenance_message TEXT; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS maintenance_start TIMESTAMPTZ; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS maintenance_end TIMESTAMPTZ; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS sort INTEGER; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS site_key TEXT DEFAULT 'external'; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS release_channel TEXT DEFAULT 'preview'; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS refresh_target TEXT DEFAULT 'both'; \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS date_created TIMESTAMPTZ DEFAULT now(); \
+      ALTER TABLE IF EXISTS cms_status_components ADD COLUMN IF NOT EXISTS date_updated TIMESTAMPTZ; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS component_id UUID; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS check_key TEXT; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS name TEXT; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'draft'; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT true; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'http'; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS source_config JSONB DEFAULT '{}'::jsonb; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS required BOOLEAN DEFAULT true; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS weight INTEGER DEFAULT 1; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS timeout_ms INTEGER DEFAULT 8000; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS freshness_seconds INTEGER DEFAULT 1800; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS public_message TEXT; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS sort INTEGER; \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS date_created TIMESTAMPTZ DEFAULT now(); \
+      ALTER TABLE IF EXISTS cms_status_checks ADD COLUMN IF NOT EXISTS date_updated TIMESTAMPTZ; \
+      UPDATE cms_status_components SET status='draft' WHERE status IS NULL OR BTRIM(status)=''; \
+      UPDATE cms_status_components SET enabled=true WHERE enabled IS NULL; \
+      UPDATE cms_status_components SET aggregation_mode='worst' WHERE aggregation_mode IS NULL OR aggregation_mode NOT IN ('worst','any','quorum'); \
+      UPDATE cms_status_components SET quorum_percent=50 WHERE quorum_percent IS NULL OR quorum_percent NOT BETWEEN 1 AND 100; \
+      UPDATE cms_status_components SET maintenance_enabled=false WHERE maintenance_enabled IS NULL; \
+      UPDATE cms_status_components SET site_key='external' WHERE site_key IS NULL OR BTRIM(site_key)=''; \
+      UPDATE cms_status_components SET release_channel='preview' WHERE release_channel IS NULL OR BTRIM(release_channel)=''; \
+      UPDATE cms_status_components SET refresh_target='both' WHERE refresh_target IS NULL OR BTRIM(refresh_target)=''; \
+      UPDATE cms_status_checks SET status='draft' WHERE status IS NULL OR BTRIM(status)=''; \
+      UPDATE cms_status_checks SET enabled=true WHERE enabled IS NULL; \
+      UPDATE cms_status_checks SET source_type='manual', source_config=jsonb_build_object('status','unknown') \
+        WHERE source_type IS NULL OR source_type NOT IN ('http','http_json','runtime_canary','manual'); \
+      UPDATE cms_status_checks SET source_config='{}'::jsonb WHERE source_config IS NULL OR jsonb_typeof(source_config) <> 'object'; \
+      UPDATE cms_status_checks SET required=true WHERE required IS NULL; \
+      UPDATE cms_status_checks SET weight=1 WHERE weight IS NULL OR weight NOT BETWEEN 1 AND 100; \
+      UPDATE cms_status_checks SET timeout_ms=8000 WHERE timeout_ms IS NULL OR timeout_ms NOT BETWEEN 1000 AND 30000; \
+      UPDATE cms_status_checks SET freshness_seconds=1800 WHERE freshness_seconds IS NULL OR freshness_seconds NOT BETWEEN 60 AND 2592000; \
+      CREATE UNIQUE INDEX IF NOT EXISTS cms_status_components_scope_key_unique \
+        ON cms_status_components (site_key, release_channel, component_key); \
+      CREATE UNIQUE INDEX IF NOT EXISTS cms_status_checks_component_key_unique \
+        ON cms_status_checks (component_id, check_key); \
+      CREATE INDEX IF NOT EXISTS cms_status_components_public_idx \
+        ON cms_status_components (site_key, release_channel, status, enabled, sort); \
+      CREATE INDEX IF NOT EXISTS cms_status_checks_public_idx \
+        ON cms_status_checks (component_id, status, enabled, sort); \
+      DO \$\$ BEGIN \
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='cms_status_checks_component_id_fkey' AND conrelid='directus.cms_status_checks'::regclass) \
+           AND NOT EXISTS (SELECT 1 FROM cms_status_checks c WHERE NOT EXISTS (SELECT 1 FROM cms_status_components p WHERE p.id=c.component_id)) THEN \
+          ALTER TABLE cms_status_checks ADD CONSTRAINT cms_status_checks_component_id_fkey \
+            FOREIGN KEY (component_id) REFERENCES cms_status_components(id) ON DELETE CASCADE; \
+        END IF; \
+      END \$\$;" "ensure configurable public status registry" 24; then
+      echo "❌ Could not reconcile configurable public status registry."
+      exit 1
+    fi
+
     echo "🧭 Ensuring platform organization/app relation metadata..."
     psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
       "SET search_path TO directus, public; \
@@ -3404,6 +3535,8 @@ data:
       _upsert_collection_meta "cms_apps" "web_asset" "Logical applications that own CMS pages across internal and external site boundaries." "{{display_name}} ({{app_key}})"
       _upsert_collection_meta "cms_app_sites" "settings" "Site-specific shell settings for a logical CMS application. One row controls every page in an app and site-key scope." "{{app_id}} | {{site_key}}"
       _upsert_collection_meta "cms_products" "inventory_2" "Structured public product catalog used by external homepage and Products page live-data functions." "{{name}} | {{lifecycle_stage}} | {{release_channel}}"
+      _upsert_collection_meta "cms_status_components" "monitor_heart" "Public-facing status components. Add, group, order, aggregate, or place a component in maintenance without changing application code." "{{name}} | {{release_channel}}"
+      _upsert_collection_meta "cms_status_checks" "health_and_safety" "Server-side health sources for public components. Source configuration is never included in the public status payload." "{{name}} | {{source_type}}"
       _upsert_collection_meta "platform_organizations" "corporate_fare" "Platform organizations used by the internal Organization Management page." "{{name}}"
       _upsert_collection_meta "platform_apps" "apps" "Deployments for logical CMS applications. Each deployment represents one internal or external site boundary." "{{display_name}} | {{keycloak_realm}} | {{deployment_status}}"
       _upsert_collection_meta "platform_app_operations" "history" "Create, update, redeploy, and destroy operation history for platform apps." "{{operation_type}} | {{status}} | {{date_created}}"
@@ -3456,6 +3589,34 @@ data:
         END
         \$\$;" "reconcile CMS product catalog relations" 12; then
         echo "❌ Could not reconcile CMS product catalog relation metadata."
+        exit 1
+      fi
+
+      if ! _psql_yb_retry "DO \$\$
+        BEGIN
+          IF to_regclass('directus.directus_relations') IS NULL
+             OR to_regclass('directus.cms_status_checks') IS NULL
+             OR to_regclass('directus.cms_status_components') IS NULL THEN
+            RETURN;
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM directus.directus_relations
+             WHERE many_collection='cms_status_checks' AND many_field='component_id'
+          ) THEN
+            UPDATE directus.directus_relations
+               SET one_collection='cms_status_components', one_field=NULL
+             WHERE many_collection='cms_status_checks' AND many_field='component_id';
+          ELSE
+            BEGIN
+              INSERT INTO directus.directus_relations
+                (many_collection, many_field, one_collection, one_field)
+              VALUES ('cms_status_checks', 'component_id', 'cms_status_components', NULL);
+            EXCEPTION WHEN unique_violation THEN NULL;
+            END;
+          END IF;
+        END
+        \$\$;" "reconcile public status component relation" 12; then
+        echo "❌ Could not reconcile public status component relation metadata."
         exit 1
       fi
 
@@ -4948,6 +5109,12 @@ data:
         END IF;
         IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='directus' AND table_name='runtime_canary_run_steps' AND column_name='id' AND udt_name='uuid') THEN
           ALTER TABLE runtime_canary_run_steps ALTER COLUMN id SET DEFAULT directus.cms_generate_uuid();
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='directus' AND table_name='cms_status_components' AND column_name='id' AND udt_name='uuid') THEN
+          ALTER TABLE cms_status_components ALTER COLUMN id SET DEFAULT directus.cms_generate_uuid();
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='directus' AND table_name='cms_status_checks' AND column_name='id' AND udt_name='uuid') THEN
+          ALTER TABLE cms_status_checks ALTER COLUMN id SET DEFAULT directus.cms_generate_uuid();
         END IF;
         IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='directus' AND table_name='cms_template_functions' AND column_name='id' AND udt_name='uuid') THEN
           ALTER TABLE cms_template_functions ALTER COLUMN id SET DEFAULT directus.cms_generate_uuid();
@@ -6478,7 +6645,7 @@ data:
       release_channel_choices_json="$(jq -nc '[ {"text":"Preview","value":"preview","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Prod","value":"prod","foreground":"#92400E","background":"#FEF3C7"} ]')"
       theme_mode_choices_json="$(jq -nc '[ {"text":"Auto (System)","value":"auto","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Light","value":"light","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Dark","value":"dark","foreground":"#92400E","background":"#FEF3C7"} ]')"
       layout_chrome_choices_json="$(jq -nc '[ {"text":"Carded panels","value":"carded","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Bare sections","value":"bare","foreground":"#065F46","background":"#D1FAE5"} ]')"
-      template_function_handler_key_choices_json="$(jq -nc '[ {"text":"Current Year","value":"builtin.current_year","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Current ISO Date","value":"builtin.current_iso_date","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Current ISO Datetime","value":"builtin.current_iso_datetime","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Site Key","value":"builtin.site_key","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Release Channel","value":"builtin.release_channel","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Static Text","value":"builtin.static_text","foreground":"#92400E","background":"#FEF3C7"}, {"text":"CMS Updates","value":"outbound.cms_updates","foreground":"#5B21B6","background":"#EDE9FE"}, {"text":"CMS Products","value":"outbound.cms_products","foreground":"#5B21B6","background":"#EDE9FE"}, {"text":"CMS Changelog","value":"outbound.cms_changelog","foreground":"#5B21B6","background":"#EDE9FE"} ]')"
+      template_function_handler_key_choices_json="$(jq -nc '[ {"text":"Current Year","value":"builtin.current_year","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Current ISO Date","value":"builtin.current_iso_date","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Current ISO Datetime","value":"builtin.current_iso_datetime","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Site Key","value":"builtin.site_key","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Release Channel","value":"builtin.release_channel","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"Static Text","value":"builtin.static_text","foreground":"#92400E","background":"#FEF3C7"}, {"text":"CMS Updates","value":"outbound.cms_updates","foreground":"#5B21B6","background":"#EDE9FE"}, {"text":"CMS Products","value":"outbound.cms_products","foreground":"#5B21B6","background":"#EDE9FE"}, {"text":"CMS Changelog","value":"outbound.cms_changelog","foreground":"#5B21B6","background":"#EDE9FE"}, {"text":"Public Status","value":"outbound.public_status","foreground":"#5B21B6","background":"#EDE9FE"} ]')"
       template_function_kind_choices_json="$(jq -nc '[ {"text":"Shared Cloudflare Runtime","value":"runtime","foreground":"#1D4ED8","background":"#DBEAFE"} ]')"
       template_function_output_type_choices_json="$(jq -nc '[ {"text":"Text","value":"text","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Number","value":"number","foreground":"#1D4ED8","background":"#DBEAFE"}, {"text":"Boolean","value":"boolean","foreground":"#6D28D9","background":"#EDE9FE"}, {"text":"JSON","value":"json","foreground":"#92400E","background":"#FEF3C7"} ]')"
       template_function_review_status_choices_json="$(jq -nc '[ {"text":"Pending Review","value":"pending","foreground":"#4B5563","background":"#F3F4F6"}, {"text":"Approved","value":"approved","foreground":"#065F46","background":"#D1FAE5"}, {"text":"Rejected","value":"rejected","foreground":"#991B1B","background":"#FEE2E2"} ]')"
@@ -9274,6 +9441,37 @@ data:
       _upsert_content_item_field_meta "published_at" "datetime" "half" 19 "${cms_product_published_at_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "seo_title" "input" "full" 20 "${cms_product_seo_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "seo_description" "input-multiline" "full" 21 "${cms_product_seo_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "component_key" "input" "half" 1 "Stable public component key." "" true false "cms_status_components"
+      _upsert_content_item_field_meta "name" "input" "half" 2 "Public component name." "" true false "cms_status_components"
+      _upsert_content_item_field_meta "status" "select-dropdown" "half" 3 "Only published components appear publicly." "${status_options_json}" true false "cms_status_components"
+      _upsert_content_item_field_meta "enabled" "boolean" "half" 4 "Temporarily exclude this component from public status without deleting it." "" true false "cms_status_components"
+      _upsert_content_item_field_meta "description" "input-multiline" "full" 5 "Public description. Do not include internal topology." "" false false "cms_status_components"
+      _upsert_content_item_field_meta "group_key" "input" "half" 6 "Stable grouping key such as platform or communications." "" false false "cms_status_components"
+      _upsert_content_item_field_meta "group_label" "input" "half" 7 "Public heading for this group." "" false false "cms_status_components"
+      _upsert_content_item_field_meta "aggregation_mode" "select-dropdown" "half" 8 "How multiple checks determine component status: worst, any, or weighted quorum." "$(jq -nc '{choices:[{text:"Worst result",value:"worst"},{text:"Any available",value:"any"},{text:"Weighted quorum",value:"quorum"}]}')" true false "cms_status_components"
+      _upsert_content_item_field_meta "quorum_percent" "input" "half" 9 "Required healthy weight for quorum aggregation (1-100)." "$(jq -nc '{min:1,max:100,step:1}')" true false "cms_status_components"
+      _upsert_content_item_field_meta "public_message" "input" "full" 10 "Optional safe public message. Raw check failures are never exposed." "" false false "cms_status_components"
+      _upsert_content_item_field_meta "maintenance_enabled" "boolean" "half" 11 "Override live checks with scheduled maintenance during the configured window." "" true false "cms_status_components"
+      _upsert_content_item_field_meta "maintenance_message" "input" "full" 12 "Safe public maintenance message." "" false false "cms_status_components"
+      _upsert_content_item_field_meta "maintenance_start" "datetime" "half" 13 "Optional maintenance start. Blank means immediately." "" false false "cms_status_components"
+      _upsert_content_item_field_meta "maintenance_end" "datetime" "half" 14 "Optional maintenance end. Blank means until disabled." "" false false "cms_status_components"
+      _upsert_content_item_field_meta "sort" "input" "half" 15 "" "" false false "cms_status_components"
+      _upsert_content_item_field_meta "site_key" "select-dropdown" "half" 16 "Public site scope." "${site_key_options_json}" true false "cms_status_components"
+      _upsert_content_item_field_meta "release_channel" "select-dropdown" "half" 17 "Preview or production scope." "${release_channel_options_json}" true false "cms_status_components"
+      _upsert_content_item_field_meta "refresh_target" "select-dropdown" "half" 18 "Cache refresh target after editing." "${layout_template_refresh_target_options_json}" true false "cms_status_components"
+      _upsert_platform_m2o_field_meta "cms_status_checks" "component_id" 1 "Public component resolved from this check." "$(jq -nc '{template:"{{name}} ({{release_channel}})"}')" true
+      _upsert_content_item_field_meta "check_key" "input" "half" 2 "Stable key within the component." "" true false "cms_status_checks"
+      _upsert_content_item_field_meta "name" "input" "half" 3 "Administrative check name. It is not exposed publicly." "" true false "cms_status_checks"
+      _upsert_content_item_field_meta "status" "select-dropdown" "half" 4 "Only published checks are evaluated." "${status_options_json}" true false "cms_status_checks"
+      _upsert_content_item_field_meta "enabled" "boolean" "half" 5 "Temporarily exclude this check without deleting it." "" true false "cms_status_checks"
+      _upsert_content_item_field_meta "source_type" "select-dropdown" "half" 6 "HTTP, JSON-aware HTTP, an existing runtime canary, or a manual state." "$(jq -nc '{choices:[{text:"HTTP",value:"http"},{text:"HTTP with JSON assertion",value:"http_json"},{text:"Runtime canary",value:"runtime_canary"},{text:"Manual state",value:"manual"}]}')" true false "cms_status_checks"
+      _upsert_content_item_field_meta "source_config" "input-code" "full" 7 "Server-only JSON configuration. Supports URL/method/status/auth, JSON path assertions, canary definition keys, or manual status/message." "${platform_json_options_json}" true false "cms_status_checks"
+      _upsert_content_item_field_meta "required" "boolean" "half" 8 "Required checks participate in aggregation when any required checks exist." "" true false "cms_status_checks"
+      _upsert_content_item_field_meta "weight" "input" "half" 9 "Weight for quorum aggregation (1-100)." "$(jq -nc '{min:1,max:100,step:1}')" true false "cms_status_checks"
+      _upsert_content_item_field_meta "timeout_ms" "input" "half" 10 "Per-request timeout from 1000 to 30000 milliseconds." "$(jq -nc '{min:1000,max:30000,step:100}')" true false "cms_status_checks"
+      _upsert_content_item_field_meta "freshness_seconds" "input" "half" 11 "Maximum age of a runtime-canary result before it becomes unknown." "$(jq -nc '{min:60,max:2592000,step:60}')" true false "cms_status_checks"
+      _upsert_content_item_field_meta "public_message" "input" "full" 12 "Optional safe message. Internal error details are never returned." "" false false "cms_status_checks"
+      _upsert_content_item_field_meta "sort" "input" "half" 13 "" "" false false "cms_status_checks"
       _upsert_content_item_field_meta "organization_key" "input" "half" 1 "${platform_org_key_note_sql}" "" true false "platform_organizations"
       _upsert_content_item_field_meta "name" "input" "half" 2 "${platform_org_name_note_sql}" "" true false "platform_organizations"
       _upsert_content_item_field_meta "status" "select-dropdown" "half" 3 "${status_note_sql}" "${platform_org_status_options_json}" true false "platform_organizations"
@@ -9377,6 +9575,12 @@ data:
       _upsert_hidden_internal_field_meta_dynamic "cms_products" "id" 90
       _upsert_hidden_internal_field_meta_dynamic "cms_products" "date_created" 91
       _upsert_hidden_internal_field_meta_dynamic "cms_products" "date_updated" 92
+      _upsert_hidden_internal_field_meta_dynamic "cms_status_components" "id" 90
+      _upsert_hidden_internal_field_meta_dynamic "cms_status_components" "date_created" 91
+      _upsert_hidden_internal_field_meta_dynamic "cms_status_components" "date_updated" 92
+      _upsert_hidden_internal_field_meta_dynamic "cms_status_checks" "id" 90
+      _upsert_hidden_internal_field_meta_dynamic "cms_status_checks" "date_created" 91
+      _upsert_hidden_internal_field_meta_dynamic "cms_status_checks" "date_updated" 92
       _upsert_hidden_internal_field_meta_dynamic "platform_organizations" "id" 90
       _upsert_hidden_internal_field_meta_dynamic "platform_organizations" "date_created" 91
       _upsert_hidden_internal_field_meta_dynamic "platform_organizations" "date_updated" 92
