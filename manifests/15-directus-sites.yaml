@@ -8,14 +8,8 @@ metadata:
     app: directus
 data:
   sites.yaml: |
-    # Bootstrap cache refresh endpoints for initial platform_apps rows.
-    # Long-term app refresh URLs are managed on platform_apps in Directus.
-    cache_refresh_endpoint_templates:
-      internal_prod_refresh_url: &cache_refresh_internal_prod_refresh_url "https://internal.suncoast.systems/api/cache/refresh?mode=purge-and-refresh&slug=home"
-      internal_preview_refresh_url: &cache_refresh_internal_preview_refresh_url "https://internal-preview.suncoast.systems/api/cache/refresh?mode=purge-and-refresh&slug=home"
-      external_prod_refresh_url: &cache_refresh_external_prod_refresh_url "https://www.suncoast.systems/api/cache/refresh?mode=purge-and-refresh&slug=home"
-      external_preview_refresh_url: &cache_refresh_external_preview_refresh_url "https://www-preview.suncoast.systems/api/cache/refresh?mode=purge-and-refresh&slug=home"
-
+    # This file contains access-control bootstrap only. Authored records, app
+    # definitions, and cache endpoints are stored and managed in Directus.
     sites:
       # Every Directus site boundary needs one site entry. cms_apps rows are
       # logical applications and platform_apps rows are their site deployments;
@@ -23,13 +17,7 @@ data:
       # DIRECTUS_CONTENT_SITE_KEY. A logical app can own both site boundaries.
       # Internal site (Cloudflare Worker service client)
       - site_key: internal
-        cms_app_id: fc874f2b-7077-4ac4-ab17-36c9d8972b56
-        app_key: internal
         realm: internal
-        homepage_slug: home
-        homepage_release_channel: preview
-        homepage_layout_template_key: spa-default
-        homepage_theme_package_key: theme-clear
         client_key: cms-site-internal
         role_name: cms-site-internal
         # Hasura tokens minted by the internal auth gateway are issued through
@@ -39,32 +27,6 @@ data:
         directus_client_scoped_aliases:
           - auth-gateway-exchange
           - graphql-api
-        # These endpoints seed platform_apps when missing. Once an app row exists,
-        # the app row is authoritative for generated refresh flows.
-        cache_refresh:
-          enabled: true
-          targets:
-            prod:
-              enabled: true
-              endpoint: *cache_refresh_internal_prod_refresh_url
-              method: POST
-              headers: []
-            preview:
-              enabled: true
-              endpoint: *cache_refresh_internal_preview_refresh_url
-              method: POST
-              headers: []
-          auth:
-            enabled: true
-            token_url: "https://auth-origin.suncoast.systems/realms/internal/protocol/openid-connect/token"
-            audience: ""
-            scope: ""
-            audience_vault_path: "secret/data/keycloak-client-id-graphql-api"
-            audience_vault_field: "value"
-            client_id_vault_path: "secret/data/keycloak-client-id-cms-site-internal"
-            client_id_vault_field: "value"
-            client_secret_vault_path: "secret/data/keycloak-client-secret-cms-site-internal"
-            client_secret_vault_field: "value"
         read_collections:
           - collection: cms_pages
             fields:
@@ -268,17 +230,8 @@ data:
 
       # External site (Cloudflare Worker service client)
       - site_key: external
-        cms_app_id: fc874f2b-7077-4ac4-ab17-36c9d8972b56
-        app_key: external
         realm: external
-        # The external app is now created by the platform deployment pipeline.
-        # Keep this site for content/auth scoping, but do not seed a deployed
-        # platform_apps row from Directus startup.
-        seed_platform_app: false
-        homepage_slug: home
-        homepage_release_channel: preview
-        homepage_layout_template_key: spa-default
-        homepage_theme_package_key: theme-clear
+        # This entry scopes the external service identity and read permissions.
         client_key: cms-site-external
         # Runtime Keycloak client id can rotate on rebuilds; postschema reads this
         # Vault path and binds the resolved client id to the same Directus token.
@@ -289,35 +242,6 @@ data:
         # GraphQL audience alias bound to this Directus service token.
         platform_management:
           enabled: true
-        cache_refresh:
-          enabled: true
-          # Retry transient 429/5xx refresh failures from Cloudflare edge rules.
-          retry_attempts: 12
-          retry_delay_ms: 2000
-          targets:
-            prod:
-              enabled: true
-              endpoint: *cache_refresh_external_prod_refresh_url
-              method: POST
-              headers: []
-            preview:
-              enabled: true
-              endpoint: *cache_refresh_external_preview_refresh_url
-              method: POST
-              retry_attempts: 12
-              retry_delay_ms: 2000
-              headers: []
-          auth:
-            enabled: true
-            token_url: "https://auth-origin.suncoast.systems/realms/external/protocol/openid-connect/token"
-            audience: ""
-            scope: ""
-            audience_vault_path: "secret/data/keycloak-client-id-graphql-api"
-            audience_vault_field: "value"
-            client_id_vault_path: "secret/data/keycloak-client-id-cms-site-external"
-            client_id_vault_field: "value"
-            client_secret_vault_path: "secret/data/keycloak-client-secret-cms-site-external"
-            client_secret_vault_field: "value"
         read_collections:
           - collection: cms_pages
             fields:

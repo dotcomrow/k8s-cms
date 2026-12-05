@@ -312,49 +312,15 @@ data:
       1|true|yes|on) DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED="true" ;;
       *) DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED="false" ;;
     esac
-    DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED_RAW="${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED:-false}"
-    case "$(printf '%s' "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED_RAW}" | tr '[:upper:]' '[:lower:]')" in
-      1|true|yes|on) DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED="true" ;;
-      *) DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED="false" ;;
-    esac
-    DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED_RAW="${DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED:-false}"
-    case "$(printf '%s' "${DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED_RAW}" | tr '[:upper:]' '[:lower:]')" in
-      1|true|yes|on) DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED="true" ;;
-      *) DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED="false" ;;
-    esac
-    DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED_RAW="${DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED:-false}"
-    case "$(printf '%s' "${DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED_RAW}" | tr '[:upper:]' '[:lower:]')" in
-      1|true|yes|on) DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED="true" ;;
-      *) DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED="false" ;;
-    esac
-
     # Inputs that define desired reconciled state from GitOps.
     SITES_FILE="/directus-sites/sites.yaml"
-    EXTRA_SETTINGS_FILE="/directus-settings/settings.yaml"
-    LAYOUT_TEMPLATES_FILE="/directus-layout-templates/templates.yaml"
-    THEME_PACKAGES_FILE="/directus-theme-packages/themes.yaml"
-    MODULES_FILE="/directus-modules/modules.yaml"
     RECON_SCRIPT_FILE="/scripts/directus-postschema.sh"
     RECON_SITES_SHA="$(_file_sha256 "${SITES_FILE}")"
-    RECON_SETTINGS_SHA="$(_file_sha256 "${EXTRA_SETTINGS_FILE}")"
-    if [ "${DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED}" = "true" ] || [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
-      RECON_LAYOUT_TEMPLATES_SHA="$(_file_sha256 "${LAYOUT_TEMPLATES_FILE}")"
-      RECON_THEME_PACKAGES_SHA="$(_file_sha256 "${THEME_PACKAGES_FILE}")"
-    else
-      RECON_LAYOUT_TEMPLATES_SHA="disabled"
-      RECON_THEME_PACKAGES_SHA="disabled"
-    fi
-    if [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
-      RECON_MODULES_SHA="$(_file_sha256 "${MODULES_FILE}")"
-    else
-      RECON_MODULES_SHA="disabled"
-    fi
     RECON_SCRIPT_SHA="$(_file_sha256 "${RECON_SCRIPT_FILE}")"
     RECON_PATCH_KEY="postschema_reconcile_v1"
     RECON_PATCH_GROUP="directus-postschema"
-    RECON_PATCH_CHECKSUM="$(printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
-      "${DIRECTUS_POSTSCHEMA_RECONCILE_VERSION}" "${RECON_SITES_SHA}" "${RECON_SETTINGS_SHA}" "${RECON_DATA_MUTATIONS_SHA}" "${RECON_SCRIPT_SHA}" \
-      "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" "${DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED}" "${DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED}" "${RECON_LAYOUT_TEMPLATES_SHA}" "${RECON_THEME_PACKAGES_SHA}" "${RECON_MODULES_SHA}" \
+    RECON_PATCH_CHECKSUM="$(printf '%s|%s|%s|%s' \
+      "${DIRECTUS_POSTSCHEMA_RECONCILE_VERSION}" "${RECON_SITES_SHA}" "${RECON_DATA_MUTATIONS_SHA}" "${RECON_SCRIPT_SHA}" \
       | sha256sum | awk '{print $1}')"
 
     RECON_PATCH_KEY_SQL="$(printf '%s' "${RECON_PATCH_KEY}" | sed "s/'/''/g")"
@@ -365,16 +331,9 @@ data:
     RECON_PATCH_DETAILS_JSON="$(jq -nc \
       --arg version "${DIRECTUS_POSTSCHEMA_RECONCILE_VERSION}" \
       --arg sites_sha "${RECON_SITES_SHA}" \
-      --arg settings_sha "${RECON_SETTINGS_SHA}" \
       --arg data_mutations_sha "${RECON_DATA_MUTATIONS_SHA}" \
-      --arg rebuild_seed_enabled "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" \
-      --arg settings_seed_enabled "${DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED}" \
-      --arg layout_theme_seed_enabled "${DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED}" \
-      --arg layout_templates_sha "${RECON_LAYOUT_TEMPLATES_SHA}" \
-      --arg theme_packages_sha "${RECON_THEME_PACKAGES_SHA}" \
-      --arg modules_sha "${RECON_MODULES_SHA}" \
       --arg script_sha "${RECON_SCRIPT_SHA}" \
-      '{version:$version,inputs:{sites_yaml_sha256:$sites_sha,directus_settings_yaml_sha256:$settings_sha,data_mutations_script_sha256:$data_mutations_sha,rebuild_seed_enabled:$rebuild_seed_enabled,settings_seed_enabled:$settings_seed_enabled,layout_theme_seed_enabled:$layout_theme_seed_enabled,layout_templates_yaml_sha256:$layout_templates_sha,theme_packages_yaml_sha256:$theme_packages_sha,modules_yaml_sha256:$modules_sha,postschema_script_sha256:$script_sha}}')"
+      '{version:$version,inputs:{sites_yaml_sha256:$sites_sha,data_mutations_script_sha256:$data_mutations_sha,postschema_script_sha256:$script_sha}}')"
     RECON_PATCH_DETAILS_SQL="$(printf '%s' "${RECON_PATCH_DETAILS_JSON}" | sed "s/'/''/g")"
 
     RECON_ALREADY_CURRENT="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
@@ -1684,7 +1643,7 @@ data:
        END \
        \$\$;"
     
-    if [ "${DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED}" = "true" ] || [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
+    if [ "${DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED}" = "true" ]; then
       if command -v run_cms_page_metadata_mutations >/dev/null 2>&1; then
         echo "🔄 Applying optional CMS metadata/backfill mutations..."
         run_cms_page_metadata_mutations
@@ -1692,7 +1651,7 @@ data:
         echo "⚠️ Data-mutation helper missing run_cms_page_metadata_mutations; skipping site/page metadata sync."
       fi
     else
-      echo "ℹ️ DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED=false and DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=false; skipping CMS metadata/backfill mutations."
+      echo "ℹ️ DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED=false; skipping CMS metadata/backfill mutations."
     fi
 
     echo "🧭 Configuring refresh_target field UX in Directus..."
@@ -2123,92 +2082,6 @@ data:
       echo "  └─ directus_fields metadata table not found; skipping refresh_target UX config"
     fi
 
-    if [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
-      echo "🧭 DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=true; seeding baseline Directus list presets..."
-      PRESETS_TABLE_EXISTS="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-        "SELECT 1 FROM information_schema.tables WHERE table_schema='directus' AND table_name='directus_presets' LIMIT 1;" || true)"
-      PRESETS_TABLE_EXISTS="$(printf '%s' "${PRESETS_TABLE_EXISTS}" | tr -d '\r')"
-      if [ "${PRESETS_TABLE_EXISTS}" = "1" ]; then
-        DP_LAYOUT_QUERY_TYPE="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-          "SELECT data_type FROM information_schema.columns WHERE table_schema='directus' AND table_name='directus_presets' AND column_name='layout_query' LIMIT 1;" || true)"
-        DP_LAYOUT_OPTIONS_TYPE="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-          "SELECT data_type FROM information_schema.columns WHERE table_schema='directus' AND table_name='directus_presets' AND column_name='layout_options' LIMIT 1;" || true)"
-
-        _dp_json_sql() {
-          _t="$1"
-          _json="$2"
-          if [ -z "${_json:-}" ] || [ "${_json}" = "null" ]; then
-            printf "NULL"
-            return
-          fi
-          _json_sql="$(printf '%s' "$_json" | sed "s/'/''/g")"
-          case "$_t" in
-            jsonb) printf "'%s'::jsonb" "$_json_sql" ;;
-            json) printf "'%s'::json" "$_json_sql" ;;
-            text|character\ varying) printf "'%s'" "$_json_sql" ;;
-            *) printf "NULL" ;;
-          esac
-        }
-
-        _upsert_global_list_preset() {
-          _preset_collection="$1"
-          _preset_icon="$2"
-          _preset_fields_json="$3"
-          _preset_sort_json="$4"
-          _preset_collection_sql="$(printf '%s' "${_preset_collection}" | sed "s/'/''/g")"
-          _preset_icon_sql="$(printf '%s' "${_preset_icon}" | sed "s/'/''/g")"
-          _preset_layout_query_json="$(jq -nc --argjson fields "${_preset_fields_json}" --argjson sort "${_preset_sort_json}" '{tabular:{fields:$fields,sort:$sort}}')"
-          _preset_layout_options_json="$(jq -nc '{}')"
-          _preset_layout_query_sql="$(_dp_json_sql "${DP_LAYOUT_QUERY_TYPE:-}" "${_preset_layout_query_json}")"
-          _preset_layout_options_sql="$(_dp_json_sql "${DP_LAYOUT_OPTIONS_TYPE:-}" "${_preset_layout_options_json}")"
-          _preset_id="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-            "SELECT id FROM directus.directus_presets WHERE collection='${_preset_collection_sql}' AND COALESCE(bookmark,'')='all' AND role IS NULL AND \"user\" IS NULL ORDER BY id DESC LIMIT 1;" || true)"
-          _preset_id="$(printf '%s' "${_preset_id:-}" | tr -d '\r')"
-
-          if [ -n "${_preset_id:-}" ] && [ "${_preset_id}" != "null" ]; then
-            psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
-              "SET search_path TO directus, public; \
-               UPDATE directus_presets \
-                  SET layout='tabular', \
-                      layout_query=${_preset_layout_query_sql}, \
-                      layout_options=${_preset_layout_options_sql}, \
-                      icon='${_preset_icon_sql}' \
-                WHERE id=${_preset_id};"
-            echo "INFO: Reconciled ${_preset_collection} global list preset."
-          else
-            psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
-              "SET search_path TO directus, public; \
-               INSERT INTO directus_presets (bookmark, collection, layout, layout_query, layout_options, icon) \
-               VALUES ('all', '${_preset_collection_sql}', 'tabular', ${_preset_layout_query_sql}, ${_preset_layout_options_sql}, '${_preset_icon_sql}');"
-            echo "INFO: Created ${_preset_collection} global list preset."
-          fi
-        }
-
-        cms_pages_tabular_fields_json='["app_id","site_key","release_channel","slug","title","head_title","status","layout_template_key","layout_chrome","theme_package_key","theme_mode","analytics_google_measurement_id","analytics_openobserve_rum_script_url","widget_dock_enabled","widget_dock_position","widget_dock_direction","theme_selector_dock_position","refresh_target","force_login_for_page_access","required_role_for_page_access","date_updated"]'
-        _upsert_global_list_preset "cms_pages" "view_column" "${cms_pages_tabular_fields_json}" '["-date_updated"]'
-
-        translation_languages_exists="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-          "SELECT 1 FROM information_schema.tables WHERE table_schema='directus' AND table_name='cms_translation_languages' LIMIT 1;" || true)"
-        translation_languages_exists="$(printf '%s' "${translation_languages_exists}" | tr -d '\r')"
-        if [ "${translation_languages_exists}" = "1" ]; then
-          translation_languages_tabular_fields_json='["language_code","name","model","status","date_updated"]'
-          _upsert_global_list_preset "cms_translation_languages" "translate" "${translation_languages_tabular_fields_json}" '["language_code"]'
-        fi
-
-        cms_page_blocks_exists="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-          "SELECT 1 FROM information_schema.tables WHERE table_schema='directus' AND table_name='cms_page_blocks' LIMIT 1;" || true)"
-        cms_page_blocks_exists="$(printf '%s' "${cms_page_blocks_exists}" | tr -d '\r')"
-        if [ "${cms_page_blocks_exists}" = "1" ]; then
-          cms_page_blocks_tabular_fields_json='["site_key","page_slug","group_tag","collection","slot","parent_block_id","sort","status","date_updated"]'
-          _upsert_global_list_preset "cms_page_blocks" "account_tree" "${cms_page_blocks_tabular_fields_json}" '["site_key","page_slug","template_scope","template_group_key","group_tag","tree_path","sort"]'
-        fi
-      else
-        echo "INFO: directus_presets table not found; skipping optional Directus list preset seed."
-      fi
-    else
-      echo "ℹ️ DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=false; skipping manifest-managed Directus bookmark/list preset writes. Bookmark rows are managed in Directus and can be copied with the bookmark-copy interface."
-    fi
-
     # 5a.1) Ensure platform organization/application registry exists.
     # These collections are the Directus-owned desired-state records for the future
     # internal Organization Management page. Deployment execution is handled later by
@@ -2272,14 +2145,6 @@ data:
        UPDATE cms_apps SET status = 'active' WHERE status IS NULL OR BTRIM(status) = ''; \
        UPDATE cms_apps SET date_created = now() WHERE date_created IS NULL; \
        CREATE UNIQUE INDEX IF NOT EXISTS cms_apps_app_key_unique ON cms_apps (app_key) WHERE app_key IS NOT NULL AND BTRIM(app_key) <> ''; \
-       INSERT INTO cms_apps (id, app_key, display_name, status, description, date_created, date_updated) \
-       VALUES ('fc874f2b-7077-4ac4-ab17-36c9d8972b56'::uuid, 'suncoast-systems', 'Suncoast Systems', 'active', 'Current Suncoast Systems application. Owns both internal and external CMS page sets.', now(), now()) \
-       ON CONFLICT (id) DO UPDATE SET \
-         app_key = EXCLUDED.app_key, \
-         display_name = EXCLUDED.display_name, \
-         status = EXCLUDED.status, \
-         description = EXCLUDED.description, \
-         date_updated = now(); \
        CREATE TABLE IF NOT EXISTS cms_app_sites ( \
          id UUID PRIMARY KEY, \
          app_id UUID NOT NULL, \
@@ -2414,21 +2279,7 @@ data:
             ORDER BY date_created ASC NULLS LAST, id ASC \
             LIMIT 1; \
            IF resolved_cms_app_id IS NULL THEN \
-             INSERT INTO directus.cms_apps (app_key, display_name, status, description, date_created, date_updated) \
-             VALUES (NEW.app_key, COALESCE(NULLIF(BTRIM(NEW.display_name), ''), NEW.app_key), 'active', 'Logical application created automatically with its first platform deployment.', now(), now()) \
-             ON CONFLICT DO NOTHING \
-             RETURNING id INTO resolved_cms_app_id; \
-           END IF; \
-           IF resolved_cms_app_id IS NULL THEN \
-             SELECT id \
-               INTO resolved_cms_app_id \
-               FROM directus.cms_apps \
-              WHERE app_key = NEW.app_key \
-              ORDER BY date_created ASC NULLS LAST, id ASC \
-              LIMIT 1; \
-           END IF; \
-           IF resolved_cms_app_id IS NULL THEN \
-             RAISE EXCEPTION 'platform_apps could not resolve a logical cms_apps record for app_key %', NEW.app_key; \
+             RAISE EXCEPTION 'platform_apps requires an existing Directus-managed cms_apps record for app_key %', NEW.app_key; \
            END IF; \
            NEW.cms_app_id := resolved_cms_app_id; \
          END IF; \
@@ -2639,62 +2490,6 @@ data:
        CREATE UNIQUE INDEX IF NOT EXISTS platform_apps_org_app_key_unique ON platform_apps (COALESCE(organization_id, '00000000-0000-0000-0000-000000000000'::uuid), app_key) WHERE app_key IS NOT NULL AND BTRIM(app_key) <> ''; \
        CREATE INDEX IF NOT EXISTS platform_apps_org_idx ON platform_apps (organization_id); \
        CREATE INDEX IF NOT EXISTS platform_apps_status_idx ON platform_apps (status, deployment_status); \
-       INSERT INTO cms_app_sites (id, app_id, site_key, profile_preferences_enabled, date_created, date_updated) \
-       SELECT (SUBSTR(MD5(a.cms_app_id::text || ':' || LOWER(BTRIM(a.site_key))), 1, 8) || '-' || SUBSTR(MD5(a.cms_app_id::text || ':' || LOWER(BTRIM(a.site_key))), 9, 4) || '-' || SUBSTR(MD5(a.cms_app_id::text || ':' || LOWER(BTRIM(a.site_key))), 13, 4) || '-' || SUBSTR(MD5(a.cms_app_id::text || ':' || LOWER(BTRIM(a.site_key))), 17, 4) || '-' || SUBSTR(MD5(a.cms_app_id::text || ':' || LOWER(BTRIM(a.site_key))), 21, 12))::uuid, a.cms_app_id, LOWER(BTRIM(a.site_key)), LOWER(BTRIM(a.site_key)) = 'internal', now(), now() \
-         FROM platform_apps a \
-        WHERE a.cms_app_id IS NOT NULL \
-          AND NULLIF(BTRIM(a.site_key), '') IS NOT NULL \
-       ON CONFLICT (app_id, site_key) DO NOTHING; \
-       CREATE OR REPLACE FUNCTION directus.ensure_cms_app_site_settings() \
-       RETURNS trigger \
-       LANGUAGE plpgsql \
-       AS \$ensure_cms_app_site_settings\$ \
-       BEGIN \
-         IF NEW.cms_app_id IS NOT NULL AND NULLIF(BTRIM(NEW.site_key), '') IS NOT NULL THEN \
-           INSERT INTO directus.cms_app_sites (id, app_id, site_key, profile_preferences_enabled, date_created, date_updated) \
-           VALUES ((SUBSTR(MD5(NEW.cms_app_id::text || ':' || LOWER(BTRIM(NEW.site_key))), 1, 8) || '-' || SUBSTR(MD5(NEW.cms_app_id::text || ':' || LOWER(BTRIM(NEW.site_key))), 9, 4) || '-' || SUBSTR(MD5(NEW.cms_app_id::text || ':' || LOWER(BTRIM(NEW.site_key))), 13, 4) || '-' || SUBSTR(MD5(NEW.cms_app_id::text || ':' || LOWER(BTRIM(NEW.site_key))), 17, 4) || '-' || SUBSTR(MD5(NEW.cms_app_id::text || ':' || LOWER(BTRIM(NEW.site_key))), 21, 12))::uuid, NEW.cms_app_id, LOWER(BTRIM(NEW.site_key)), LOWER(BTRIM(NEW.site_key)) = 'internal', now(), now()) \
-           ON CONFLICT (app_id, site_key) DO NOTHING; \
-         END IF; \
-         RETURN NEW; \
-       END; \
-       \$ensure_cms_app_site_settings\$; \
-       DO \$\$ \
-       BEGIN \
-         IF NOT EXISTS ( \
-           SELECT 1 FROM pg_trigger \
-            WHERE tgname = 'platform_apps_ensure_cms_app_site_settings_trigger' \
-              AND tgrelid = to_regclass('directus.platform_apps') \
-              AND NOT tgisinternal \
-         ) THEN \
-           CREATE TRIGGER platform_apps_ensure_cms_app_site_settings_trigger \
-           AFTER INSERT OR UPDATE OF cms_app_id, site_key ON directus.platform_apps \
-           FOR EACH ROW EXECUTE FUNCTION directus.ensure_cms_app_site_settings(); \
-         END IF; \
-       END \
-       \$\$; \
-       UPDATE platform_apps \
-          SET cms_app_id = 'fc874f2b-7077-4ac4-ab17-36c9d8972b56'::uuid, \
-              date_updated = now() \
-        WHERE id IN ( \
-          '9c928aa0-3010-4145-901e-07c59916c951'::uuid, \
-          '67531603-4e79-4b01-a067-4be6e6c354e0'::uuid \
-        ) \
-          AND cms_app_id IS DISTINCT FROM 'fc874f2b-7077-4ac4-ab17-36c9d8972b56'::uuid; \
-       ALTER TABLE IF EXISTS cms_pages DROP CONSTRAINT IF EXISTS cms_pages_app_id_fkey; \
-       UPDATE cms_pages \
-          SET app_id = 'fc874f2b-7077-4ac4-ab17-36c9d8972b56'::uuid, \
-              date_updated = now() \
-        WHERE id IN ( \
-          'c406d9ed-2966-4340-815a-f1e7017795f6'::uuid, \
-          '41799f0f-f4ef-49f0-a0f5-d09b8edd8125'::uuid, \
-          '0620f7a0-5c3d-4de1-8dd3-da735113b1f6'::uuid, \
-          '832a0dd9-9dae-45b5-b66a-25467265bf60'::uuid, \
-          '0e137831-bacf-47a9-9db6-2a952f9de99f'::uuid, \
-          '46692dbd-c0ca-422d-bd27-a04daae5ec8a'::uuid, \
-          '5328edf4-0582-4f50-ba5e-8c881ce4fc70'::uuid, \
-          '2e6b5dd1-6d00-4ce7-afb2-cfdf52afaf5c'::uuid \
-        ) \
-          AND app_id IS DISTINCT FROM 'fc874f2b-7077-4ac4-ab17-36c9d8972b56'::uuid; \
        CREATE TABLE IF NOT EXISTS platform_app_operations ( \
          id UUID PRIMARY KEY, \
          app_id UUID NOT NULL, \
@@ -3201,36 +2996,6 @@ data:
        UPDATE platform_notification_template_assets SET date_created = now() WHERE date_created IS NULL; \
        CREATE INDEX IF NOT EXISTS platform_notification_template_assets_template_idx ON platform_notification_template_assets (template_id, sort); \
        CREATE INDEX IF NOT EXISTS platform_notification_template_assets_key_idx ON platform_notification_template_assets (notification_key, asset_key); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000101'::uuid, 'platform.deploy.operation-step', 'Platform deployment step', 'Deployment operation step status notification used by the platform deploy service.', 'published', 'en', jsonb_build_array('browser_push', 'email', 'sms'), jsonb_build_array('operation_id', 'operation_type', 'step_label', 'status', 'message'), jsonb_build_object('operation_id', 'sample-operation-id', 'operation_type', 'redeploy', 'app_id', 'sample-app-id', 'step_key', 'deploy', 'step_label', 'Deploy application', 'status', 'success', 'message', 'Deploy application completed.'), 'Platform {{operation_type}}: {{step_label}} {{status}}', 'Platform {{operation_type}}: {{step_label}} {{status}}', '{{message}}', '{{message}}', NULL, jsonb_build_object('operation_id', '{{operation_id}}', 'operation_type', '{{operation_type}}', 'app_id', '{{app_id}}', 'step_key', '{{step_key}}', 'step_label', '{{step_label}}', 'status', '{{status}}', 'message', '{{message}}', 'error_message', '{{error_message}}'), jsonb_build_object('tag', 'platform-deploy-{{operation_id}}-{{step_key}}-{{status}}', 'ttl_seconds', 3600, 'urgency', 'normal', 'renotify', true), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'platform-deploy-service'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'platform.deploy.operation-step' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000110'::uuid, 'crm.external-signup.email-confirmation', 'CRM external signup email confirmation', 'One-time confirmation email for externally submitted email addresses.', 'published', 'en', jsonb_build_array('email'), jsonb_build_array('confirmation_url', 'expires_hours'), jsonb_build_object('confirmation_url', 'https://login.suncoast.systems/crm-email-confirmation/confirm-email?code=sample', 'expires_hours', 24), 'Confirm your email address', 'Confirm your email address', 'Confirm your email address by opening this link: {{confirmation_url}}. This link expires in {{expires_hours}} hours.', 'Confirm your email address by opening this link: {{confirmation_url}}. This link expires in {{expires_hours}} hours.', '<p>Confirm your email address by selecting the link below.</p><p><a href="{{confirmation_url}}">Confirm email address</a></p><p>This link expires in {{expires_hours}} hours.</p>', jsonb_build_object('purpose', 'external-signup-email-confirmation'), jsonb_build_object('ttl_seconds', 86400), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'suncoast-crm-api', 'notification_topic', 'platform.notifications.requested.v1'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'crm.external-signup.email-confirmation' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000108'::uuid, 'crm.hubspot.operation.retrying', 'HubSpot CRM operation retrying', 'Warning email sent after the first retryable HubSpot CRM provider failure.', 'published', 'en', jsonb_build_array('email'), jsonb_build_array('operation_id', 'action', 'entity_type', 'attempts', 'failure'), jsonb_build_object('operation_id', 'sample-operation-id', 'action', 'create', 'entity_type', 'contacts', 'entity_id', 'sample-entity-id', 'attempts', 1, 'status', 'retrying', 'failure', 'HubSpot HTTP 503'), 'HubSpot CRM operation is retrying: {{action}} {{entity_type}}', 'HubSpot CRM operation is retrying: {{action}} {{entity_type}}', 'The first HubSpot attempt failed. The operation remains durable and will be retried with increasing delays. Operation: {{operation_id}}. Entity: {{entity_type}}/{{entity_id}}. Attempt: {{attempts}}. Failure: {{failure}}', 'The first HubSpot attempt failed. The operation remains durable and will be retried with increasing delays. Operation: {{operation_id}}. Entity: {{entity_type}}/{{entity_id}}. Attempt: {{attempts}}. Failure: {{failure}}', NULL, jsonb_build_object('operation_id', '{{operation_id}}', 'action', '{{action}}', 'entity_type', '{{entity_type}}', 'entity_id', '{{entity_id}}', 'attempts', '{{attempts}}', 'status', '{{status}}', 'failure', '{{failure}}'), jsonb_build_object('ttl_seconds', 86400), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'suncoast-crm-api', 'notification_topic', 'platform.notifications.requested.v1'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'crm.hubspot.operation.retrying' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000109'::uuid, 'crm.hubspot.operation.failed', 'HubSpot CRM operation failed', 'Terminal email sent after all HubSpot CRM provider retries are exhausted.', 'published', 'en', jsonb_build_array('email'), jsonb_build_array('operation_id', 'action', 'entity_type', 'attempts', 'failure'), jsonb_build_object('operation_id', 'sample-operation-id', 'action', 'create', 'entity_type', 'contacts', 'entity_id', 'sample-entity-id', 'attempts', 30, 'status', 'failed', 'failure', 'HubSpot HTTP 503'), 'HubSpot CRM operation failed permanently: {{action}} {{entity_type}}', 'HubSpot CRM operation failed permanently: {{action}} {{entity_type}}', 'The HubSpot operation failed after {{attempts}} attempts and was moved to the CRM dead-letter queue. Operation: {{operation_id}}. Entity: {{entity_type}}/{{entity_id}}. Failure: {{failure}}', 'The HubSpot operation failed after {{attempts}} attempts and was moved to the CRM dead-letter queue. Operation: {{operation_id}}. Entity: {{entity_type}}/{{entity_id}}. Failure: {{failure}}', NULL, jsonb_build_object('operation_id', '{{operation_id}}', 'action', '{{action}}', 'entity_type', '{{entity_type}}', 'entity_id', '{{entity_id}}', 'attempts', '{{attempts}}', 'status', '{{status}}', 'failure', '{{failure}}'), jsonb_build_object('ttl_seconds', 604800), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'suncoast-crm-api', 'notification_topic', 'platform.notifications.requested.v1'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'crm.hubspot.operation.failed' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000102'::uuid, 'platform.notification.test.browser-push', 'Browser push delivery test', 'Internal notification page browser push delivery test template.', 'published', 'en', jsonb_build_array('browser_push'), jsonb_build_array('subject', 'body'), jsonb_build_object('subject', 'Notification delivery test', 'body', 'This is a test notification from the internal operations page.', 'target_type', 'current_browser'), '{{subject}}', '{{subject}}', '{{body}}', '{{body}}', NULL, jsonb_build_object('test', true, 'app_key', '{{app_key}}', 'realm', '{{realm}}', 'target_type', '{{target_type}}', 'sent_from_url', '{{sent_from_url}}', 'requested_at', '{{requested_at}}'), jsonb_build_object('tag', 'platform-notification-test-{{target_type}}', 'ttl_seconds', 300, 'urgency', 'normal', 'renotify', true), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'internal-application-mfe'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'platform.notification.test.browser-push' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000103'::uuid, 'platform.notification.test.email', 'Email delivery test', 'Internal notification page email delivery test template.', 'published', 'en', jsonb_build_array('email'), jsonb_build_array('subject', 'body'), jsonb_build_object('subject', 'Notification delivery test', 'body', 'This is a test email notification from the internal operations page.', 'target_type', 'email'), '{{subject}}', '{{subject}}', '{{body}}', '{{body}}', '<p>{{body}}</p>', jsonb_build_object('test', true, 'app_key', '{{app_key}}', 'realm', '{{realm}}', 'target_type', '{{target_type}}', 'sent_from_url', '{{sent_from_url}}', 'requested_at', '{{requested_at}}'), jsonb_build_object('ttl_seconds', 300), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'internal-application-mfe'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'platform.notification.test.email' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000104'::uuid, 'platform.notification.canary.browser-push', 'Browser push NiFi canary', 'Runtime canary template for the browser push notification NiFi flow.', 'published', 'en', jsonb_build_array('browser_push'), jsonb_build_array('channel', 'correlation_id', 'dry_run', 'requested_at'), jsonb_build_object('channel', 'browser_push', 'correlation_id', 'runtime-notification-canary:browser_push:sample', 'dry_run', true, 'requested_at', '2026-01-01T00:00:00.000Z'), 'Notification canary: {{channel_label}}', 'Notification canary: {{channel_label}}', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', NULL, jsonb_build_object('notification_canary', true, 'channel', '{{channel}}', 'correlation_id', '{{correlation_id}}', 'requested_at', '{{requested_at}}'), jsonb_build_object('dry_run', '{{dry_run}}', 'tag', 'runtime-notification-canary-{{channel}}', 'ttl_seconds', 300, 'urgency', 'normal'), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'runtime-status-canary'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'platform.notification.canary.browser-push' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000105'::uuid, 'platform.notification.canary.email', 'Email NiFi canary', 'Runtime canary template for the email notification NiFi flow.', 'published', 'en', jsonb_build_array('email'), jsonb_build_array('channel', 'correlation_id', 'dry_run', 'requested_at'), jsonb_build_object('channel', 'email', 'correlation_id', 'runtime-notification-canary:email:sample', 'dry_run', true, 'requested_at', '2026-01-01T00:00:00.000Z'), 'Notification canary: {{channel_label}}', 'Notification canary: {{channel_label}}', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', '<p>Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.</p>', jsonb_build_object('notification_canary', true, 'channel', '{{channel}}', 'correlation_id', '{{correlation_id}}', 'requested_at', '{{requested_at}}'), jsonb_build_object('dry_run', '{{dry_run}}', 'ttl_seconds', 300), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'runtime-status-canary'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'platform.notification.canary.email' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000106'::uuid, 'platform.notification.canary.sms', 'SMS NiFi canary', 'Runtime canary template for the SMS notification NiFi flow.', 'published', 'en', jsonb_build_array('sms'), jsonb_build_array('channel', 'correlation_id', 'dry_run', 'requested_at'), jsonb_build_object('channel', 'sms', 'correlation_id', 'runtime-notification-canary:sms:sample', 'dry_run', true, 'requested_at', '2026-01-01T00:00:00.000Z'), 'Notification canary: {{channel_label}}', 'Notification canary: {{channel_label}}', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', NULL, jsonb_build_object('notification_canary', true, 'channel', '{{channel}}', 'correlation_id', '{{correlation_id}}', 'requested_at', '{{requested_at}}'), jsonb_build_object('dry_run', '{{dry_run}}', 'ttl_seconds', 300), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'runtime-status-canary'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'platform.notification.canary.sms' AND COALESCE(locale, '') = 'en'); \
-       INSERT INTO platform_notification_templates (id, notification_key, name, description, status, locale, channels_json, required_parameters_json, sample_parameters_json, subject_template, title_template, body_template, text_template, html_template, data_template_json, options_template_json, assets_json, stylesheets_json, metadata_json, date_created, date_updated) \
-       SELECT '00000000-0000-4000-8000-000000000107'::uuid, 'platform.notification.canary.mobile-push', 'Mobile push NiFi canary', 'Runtime canary template for the mobile push notification NiFi flow.', 'published', 'en', jsonb_build_array('mobile_push'), jsonb_build_array('channel', 'correlation_id', 'dry_run', 'requested_at'), jsonb_build_object('channel', 'mobile_push', 'correlation_id', 'runtime-notification-canary:mobile_push:sample', 'dry_run', true, 'requested_at', '2026-01-01T00:00:00.000Z'), 'Notification canary: {{channel_label}}', 'Notification canary: {{channel_label}}', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', 'Runtime notification canary {{correlation_id}} completed template rendering for {{channel}}.', NULL, jsonb_build_object('notification_canary', true, 'channel', '{{channel}}', 'correlation_id', '{{correlation_id}}', 'requested_at', '{{requested_at}}'), jsonb_build_object('dry_run', '{{dry_run}}', 'tag', 'runtime-notification-canary-{{channel}}', 'ttl_seconds', 300, 'urgency', 'normal'), '[]'::jsonb, '[]'::jsonb, jsonb_build_object('managed_by', 'k8s-cms-postschema', 'source', 'runtime-status-canary'), now(), now() \
-       WHERE NOT EXISTS (SELECT 1 FROM platform_notification_templates WHERE notification_key = 'platform.notification.canary.mobile-push' AND COALESCE(locale, '') = 'en'); \
        DO \$\$ \
        BEGIN \
          IF to_regclass('directus.platform_apps') IS NOT NULL \
@@ -3888,7 +3653,7 @@ data:
        END \
        \$\$;"
     
-    echo "INFO: cms_layout_templates and cms_layout_template_slots data writes are optional and disabled unless DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED=true."
+    echo "INFO: cms_layout_templates and cms_layout_template_slots rows are managed in Directus."
 
     # 5b.1) Ensure theme package collection exists. Rows are managed in Directus.
     echo "🧱 Ensuring cms_theme_packages exists..."
@@ -3970,238 +3735,6 @@ data:
          END IF; \
        END \
        \$\$;"
-
-    _sql_escape_literal() {
-      printf '%s' "$1" | sed "s/'/''/g"
-    }
-
-    _read_seed_asset() {
-      _seed_asset_base_dir="$1"
-      _seed_asset_file="$2"
-      _seed_asset_label="$3"
-      _seed_asset_required="$4"
-
-      if [ -z "${_seed_asset_file:-}" ] || [ "${_seed_asset_file}" = "null" ]; then
-        if [ "${_seed_asset_required}" = "true" ]; then
-          echo "ERROR: Missing ${_seed_asset_label} filename in optional Directus layout/theme seed." >&2
-          return 1
-        fi
-        return 0
-      fi
-      case "${_seed_asset_file}" in
-        */*|*..*)
-          echo "ERROR: Refusing unsafe ${_seed_asset_label} filename '${_seed_asset_file}' in optional Directus layout/theme seed." >&2
-          return 1
-          ;;
-      esac
-      _seed_asset_path="${_seed_asset_base_dir}/${_seed_asset_file}"
-      if [ ! -f "${_seed_asset_path}" ]; then
-        echo "ERROR: Missing ${_seed_asset_label} asset '${_seed_asset_path}' in optional Directus layout/theme seed." >&2
-        return 1
-      fi
-      cat "${_seed_asset_path}"
-    }
-
-    _slot_label_from_key() {
-      printf '%s' "$1" | tr '_-' '  ' | awk '{ for (i = 1; i <= NF; i++) { $i = toupper(substr($i, 1, 1)) substr($i, 2) } print }'
-    }
-
-    _extract_layout_seed_slots() {
-      _layout_seed_html_path="$1"
-      {
-        grep -Eo 'data-slot="[^"]+"' "${_layout_seed_html_path}" 2>/dev/null | sed 's/^data-slot="//;s/"$//'
-        grep -Eo '\{\{[[:space:]]*slot:[^}[:space:]]+' "${_layout_seed_html_path}" 2>/dev/null | sed 's/^.*slot://'
-      } | sed '/^[[:space:]]*$/d' | sort -u
-    }
-
-    _seed_optional_layout_templates_and_themes() {
-      if [ "${DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED}" != "true" ] && [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" != "true" ]; then
-        echo "INFO: DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED=false and DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=false; skipping optional layout template/theme seed data writes."
-        return 0
-      fi
-
-      echo "🌱 Optional Directus layout template/theme seed is enabled; inserting missing rows only."
-
-      if [ ! -f "${LAYOUT_TEMPLATES_FILE}" ]; then
-        echo "ERROR: Optional layout seed enabled but ${LAYOUT_TEMPLATES_FILE} is missing." >&2
-        return 1
-      fi
-      if [ ! -f "${THEME_PACKAGES_FILE}" ]; then
-        echo "ERROR: Optional theme seed enabled but ${THEME_PACKAGES_FILE} is missing." >&2
-        return 1
-      fi
-
-      LAYOUT_TEMPLATES_JSON="$(yq -o=json '.' "${LAYOUT_TEMPLATES_FILE}")"
-      THEME_PACKAGES_JSON="$(yq -o=json '.' "${THEME_PACKAGES_FILE}")"
-
-      printf '%s' "${LAYOUT_TEMPLATES_JSON}" | jq -c '.templates[]?' > /tmp/directus-layout-template-seed-items.jsonl
-      while IFS= read -r layout_seed_item || [ -n "${layout_seed_item:-}" ]; do
-        [ -z "${layout_seed_item:-}" ] && continue
-
-        layout_template_key="$(printf '%s' "${layout_seed_item}" | jq -r '.template_key // empty')"
-        layout_name="$(printf '%s' "${layout_seed_item}" | jq -r '.name // .template_key // empty')"
-        layout_description="$(printf '%s' "${layout_seed_item}" | jq -r '.description // empty')"
-        layout_status="$(printf '%s' "${layout_seed_item}" | jq -r '.status // "draft"')"
-        layout_site_key="$(printf '%s' "${layout_seed_item}" | jq -r '.site_key // empty')"
-        layout_refresh_target="$(printf '%s' "${layout_seed_item}" | jq -r '.refresh_target // "both"')"
-        layout_html_file="$(printf '%s' "${layout_seed_item}" | jq -r '.html_file // empty')"
-        layout_css_file="$(printf '%s' "${layout_seed_item}" | jq -r '.css_file // empty')"
-
-        if [ -z "${layout_template_key:-}" ] || [ -z "${layout_html_file:-}" ]; then
-          echo "ERROR: Optional layout seed entry is missing template_key or html_file." >&2
-          return 1
-        fi
-        case "${layout_html_file}" in
-          */*|*..*)
-            echo "ERROR: Refusing unsafe layout html_file '${layout_html_file}' in optional Directus layout seed." >&2
-            return 1
-            ;;
-        esac
-        layout_html_path="/directus-layout-templates/${layout_html_file}"
-        if [ ! -f "${layout_html_path}" ]; then
-          echo "ERROR: Missing layout HTML asset '${layout_html_path}' in optional Directus layout seed." >&2
-          return 1
-        fi
-
-        layout_html="$(cat "${layout_html_path}")"
-        layout_css="$(_read_seed_asset "/directus-layout-templates" "${layout_css_file}" "layout CSS" "false")"
-
-        layout_id="$(cat /proc/sys/kernel/random/uuid)"
-        layout_template_key_sql="$(_sql_escape_literal "${layout_template_key}")"
-        layout_name_sql="$(_sql_escape_literal "${layout_name}")"
-        layout_description_sql="$(_sql_escape_literal "${layout_description}")"
-        layout_status_sql="$(_sql_escape_literal "${layout_status}")"
-        layout_site_key_sql="$(_sql_escape_literal "${layout_site_key}")"
-        layout_refresh_target_sql="$(_sql_escape_literal "${layout_refresh_target}")"
-        layout_html_sql="$(_sql_escape_literal "${layout_html}")"
-        layout_css_sql="$(_sql_escape_literal "${layout_css}")"
-
-        if ! _psql_yb_retry "WITH input AS ( \
-             SELECT '${layout_id}'::uuid AS id, \
-                    '${layout_template_key_sql}'::text AS template_key, \
-                    '${layout_name_sql}'::text AS name, \
-                    NULLIF('${layout_description_sql}', '')::text AS description, \
-                    COALESCE(NULLIF('${layout_status_sql}', ''), 'draft')::text AS status, \
-                    NULLIF(BTRIM('${layout_site_key_sql}'), '')::text AS site_key, \
-                    COALESCE(NULLIF('${layout_refresh_target_sql}', ''), 'both')::text AS refresh_target, \
-                    '${layout_html_sql}'::text AS html, \
-                    NULLIF('${layout_css_sql}', '')::text AS css \
-           ) \
-           INSERT INTO directus.cms_layout_templates (id, template_key, name, description, status, site_key, refresh_target, html, css, date_created) \
-           SELECT id, template_key, name, description, status, site_key, refresh_target, html, css, now() \
-           FROM input \
-           WHERE NOT EXISTS ( \
-             SELECT 1 \
-             FROM directus.cms_layout_templates t \
-             WHERE t.template_key = input.template_key \
-               AND COALESCE(t.site_key, '') = COALESCE(input.site_key, '') \
-           );" "optional layout template seed ${layout_template_key}" 12; then
-          return 1
-        fi
-
-        _extract_layout_seed_slots "${layout_html_path}" > /tmp/directus-layout-template-seed-slots.txt
-        while IFS= read -r layout_slot_key || [ -n "${layout_slot_key:-}" ]; do
-          [ -z "${layout_slot_key:-}" ] && continue
-          layout_slot_id="$(cat /proc/sys/kernel/random/uuid)"
-          layout_slot_label="$(_slot_label_from_key "${layout_slot_key}")"
-          layout_slot_key_sql="$(_sql_escape_literal "${layout_slot_key}")"
-          layout_slot_label_sql="$(_sql_escape_literal "${layout_slot_label}")"
-
-          if ! _psql_yb_retry "WITH input AS ( \
-               SELECT '${layout_slot_id}'::uuid AS id, \
-                      '${layout_template_key_sql}'::text AS template_key, \
-                      NULLIF(BTRIM('${layout_site_key_sql}'), '')::text AS site_key, \
-                      COALESCE(NULLIF('${layout_refresh_target_sql}', ''), 'both')::text AS refresh_target, \
-                      '${layout_slot_key_sql}'::text AS slot_key, \
-                      NULLIF('${layout_slot_label_sql}', '')::text AS slot_label \
-             ) \
-             INSERT INTO directus.cms_layout_template_slots (id, template_key, site_key, refresh_target, slot_key, slot_label, date_created) \
-             SELECT id, template_key, site_key, refresh_target, slot_key, slot_label, now() \
-             FROM input \
-             WHERE NOT EXISTS ( \
-               SELECT 1 \
-               FROM directus.cms_layout_template_slots s \
-               WHERE s.template_key = input.template_key \
-                 AND s.slot_key = input.slot_key \
-                 AND COALESCE(s.site_key, '') = COALESCE(input.site_key, '') \
-             );" "optional layout template slot seed ${layout_template_key}/${layout_slot_key}" 12; then
-            return 1
-          fi
-        done < /tmp/directus-layout-template-seed-slots.txt
-      done < /tmp/directus-layout-template-seed-items.jsonl
-
-      printf '%s' "${THEME_PACKAGES_JSON}" | jq -c '.themes[]?' > /tmp/directus-theme-package-seed-items.jsonl
-      while IFS= read -r theme_seed_item || [ -n "${theme_seed_item:-}" ]; do
-        [ -z "${theme_seed_item:-}" ] && continue
-
-        theme_key="$(printf '%s' "${theme_seed_item}" | jq -r '.theme_key // empty')"
-        theme_name="$(printf '%s' "${theme_seed_item}" | jq -r '.name // .theme_key // empty')"
-        theme_description="$(printf '%s' "${theme_seed_item}" | jq -r '.description // empty')"
-        theme_status="$(printf '%s' "${theme_seed_item}" | jq -r '.status // "draft"')"
-        theme_site_key="$(printf '%s' "${theme_seed_item}" | jq -r '.site_key // empty')"
-        theme_refresh_target="$(printf '%s' "${theme_seed_item}" | jq -r '.refresh_target // "both"')"
-        theme_css_light_file="$(printf '%s' "${theme_seed_item}" | jq -r '.css_light_file // empty')"
-        theme_css_dark_file="$(printf '%s' "${theme_seed_item}" | jq -r '.css_dark_file // empty')"
-        theme_css_file="$(printf '%s' "${theme_seed_item}" | jq -r '.css_file // empty')"
-
-        if [ -z "${theme_key:-}" ]; then
-          echo "ERROR: Optional theme seed entry is missing theme_key." >&2
-          return 1
-        fi
-
-        theme_css_light="$(_read_seed_asset "/directus-theme-packages" "${theme_css_light_file}" "theme light CSS" "false")"
-        theme_css_dark="$(_read_seed_asset "/directus-theme-packages" "${theme_css_dark_file}" "theme dark CSS" "false")"
-        if [ -n "${theme_css_file:-}" ] && [ "${theme_css_file}" != "null" ]; then
-          theme_css="$(_read_seed_asset "/directus-theme-packages" "${theme_css_file}" "theme CSS" "true")"
-        elif [ -n "${theme_css_light:-}" ]; then
-          theme_css="${theme_css_light}"
-        elif [ -n "${theme_css_dark:-}" ]; then
-          theme_css="${theme_css_dark}"
-        else
-          echo "ERROR: Optional theme seed entry '${theme_key}' has no CSS asset." >&2
-          return 1
-        fi
-
-        theme_id="$(cat /proc/sys/kernel/random/uuid)"
-        theme_key_sql="$(_sql_escape_literal "${theme_key}")"
-        theme_name_sql="$(_sql_escape_literal "${theme_name}")"
-        theme_description_sql="$(_sql_escape_literal "${theme_description}")"
-        theme_status_sql="$(_sql_escape_literal "${theme_status}")"
-        theme_site_key_sql="$(_sql_escape_literal "${theme_site_key}")"
-        theme_refresh_target_sql="$(_sql_escape_literal "${theme_refresh_target}")"
-        theme_css_light_sql="$(_sql_escape_literal "${theme_css_light}")"
-        theme_css_dark_sql="$(_sql_escape_literal "${theme_css_dark}")"
-        theme_css_sql="$(_sql_escape_literal "${theme_css}")"
-
-        if ! _psql_yb_retry "WITH input AS ( \
-             SELECT '${theme_id}'::uuid AS id, \
-                    '${theme_key_sql}'::text AS theme_key, \
-                    '${theme_name_sql}'::text AS name, \
-                    NULLIF('${theme_description_sql}', '')::text AS description, \
-                    COALESCE(NULLIF('${theme_status_sql}', ''), 'draft')::text AS status, \
-                    NULLIF(BTRIM('${theme_site_key_sql}'), '')::text AS site_key, \
-                    COALESCE(NULLIF('${theme_refresh_target_sql}', ''), 'both')::text AS refresh_target, \
-                    NULLIF('${theme_css_light_sql}', '')::text AS css_light, \
-                    NULLIF('${theme_css_dark_sql}', '')::text AS css_dark, \
-                    '${theme_css_sql}'::text AS css \
-           ) \
-           INSERT INTO directus.cms_theme_packages (id, theme_key, name, description, status, site_key, refresh_target, css_light, css_dark, css, date_created) \
-           SELECT id, theme_key, name, description, status, site_key, refresh_target, css_light, css_dark, css, now() \
-           FROM input \
-           WHERE NOT EXISTS ( \
-             SELECT 1 \
-             FROM directus.cms_theme_packages t \
-             WHERE t.theme_key = input.theme_key \
-               AND COALESCE(t.site_key, '') = COALESCE(input.site_key, '') \
-           );" "optional theme package seed ${theme_key}" 12; then
-          return 1
-        fi
-      done < /tmp/directus-theme-package-seed-items.jsonl
-
-      echo "✅ Optional Directus layout template/theme seed completed."
-    }
-
-    _seed_optional_layout_templates_and_themes
 
     if command -v _upsert_refresh_target_field_meta >/dev/null 2>&1; then
       _upsert_refresh_target_field_meta "cms_theme_packages"
@@ -5263,69 +4796,6 @@ data:
        END \
        \$\$;"
 
-    if [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
-      echo "🌱 DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=true; seeding baseline cms_content_templates and cms_template_functions rows..."
-      if ! _psql_yb_retry "WITH defaults(release_channel) AS (VALUES ('preview'), ('prod'))
-        INSERT INTO cms_content_templates (id, template_key, name, status, html_template, content_schema, site_key, release_channel, refresh_target, date_created, date_updated)
-        SELECT
-          md5(random()::text || clock_timestamp()::text || defaults.release_channel)::uuid,
-          'rich-text-body-v1',
-          'Rich Text Body',
-          'published',
-          '{{body_html}}',
-          '{\"type\":\"object\",\"properties\":{\"body_html\":{\"type\":\"string\",\"format\":\"html\",\"translatable\":true,\"title\":\"Body HTML\"}},\"required\":[\"body_html\"]}'::jsonb,
-          NULL,
-          defaults.release_channel,
-          'both',
-          now(),
-          now()
-        FROM defaults
-        WHERE NOT EXISTS (
-          SELECT 1 FROM cms_content_templates existing
-          WHERE existing.template_key='rich-text-body-v1'
-            AND existing.release_channel=defaults.release_channel
-            AND (existing.site_key IS NULL OR BTRIM(existing.site_key) = '')
-        );
-        WITH defaults(release_channel) AS (VALUES ('preview'), ('prod')),
-        tokens(token_key, name) AS (
-          VALUES
-            ('system.year', 'Current Year'),
-            ('system.current_year', 'Current Year'),
-            ('system.currentYear', 'Current Year')
-        )
-        INSERT INTO cms_template_functions (id, token_key, name, status, function_kind, handler_key, function_config, output_type, description, function_source, review_status, reviewed_by, reviewed_at, site_key, release_channel, refresh_target, date_created, date_updated)
-        SELECT
-          md5(random()::text || clock_timestamp()::text || defaults.release_channel || tokens.token_key)::uuid,
-          tokens.token_key,
-          tokens.name,
-          'published',
-          'runtime',
-          'builtin.current_year',
-          '{}'::jsonb,
-          'text',
-          'Returns the current four-digit year from the shared Cloudflare SSR runtime clock.',
-          NULL,
-          'approved',
-          'postschema',
-          now(),
-          NULL,
-          defaults.release_channel,
-          'both',
-          now(),
-          now()
-        FROM defaults
-        CROSS JOIN tokens
-        WHERE NOT EXISTS (
-          SELECT 1 FROM cms_template_functions existing
-          WHERE existing.token_key=tokens.token_key
-            AND existing.release_channel=defaults.release_channel
-            AND (existing.site_key IS NULL OR BTRIM(existing.site_key) = '')
-        );" "seed baseline content templates and template functions" 24; then
-        echo "⚠️ Could not seed baseline content templates/template functions; will retry on next rebuild seed reconcile."
-      fi
-    else
-      echo "INFO: DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=false; skipping manifest-managed cms_content_templates and cms_template_functions seed data."
-    fi
 
     echo "🧭 Ensuring CMS content template preview metadata..."
     if ! _psql_yb_retry "WITH preview_specs(template_key, site_key, release_channel, preview_sections) AS (
@@ -5793,189 +5263,6 @@ data:
       echo "⚠️ Could not ensure layout template slots are derived from template HTML after retries; continuing startup and retrying on next reconcile."
     fi
 
-    echo "🌐 Seeding CMS translation language model defaults..."
-    if ! _psql_yb_retry "WITH seed(language_code, name, model, description) AS (
-        VALUES
-          ('es','Spanish','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('de','German','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ja','Japanese','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('fr','French','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('pt','Portuguese','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ru','Russian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('it','Italian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('nl','Dutch','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('pl','Polish','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('tr','Turkish','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('zh','Chinese','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('id','Indonesian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('cs','Czech','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('vi','Vietnamese','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ko','Korean','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('fa','Persian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('uk','Ukrainian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('hu','Hungarian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ar','Arabic','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('sv','Swedish','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ro','Romanian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('el','Greek','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('da','Danish','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('fi','Finnish','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('he','Hebrew','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('sk','Slovak','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('th','Thai','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('bg','Bulgarian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('hr','Croatian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('nb','Norwegian Bokmal','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('no','Norwegian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('sr','Serbian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('lt','Lithuanian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('sl','Slovenian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ca','Catalan','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('et','Estonian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('lv','Latvian','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('bn','Bengali','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('hi','Hindi','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ur','Urdu','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ta','Tamil','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('te','Telugu','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('ms','Malay','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.'),
-          ('fil','Filipino','qwen3:14b','Manifest-seeded popular online language model for JSON-preserving CMS translation.')
-      ),
-      updated AS (
-        UPDATE cms_translation_languages target
-           SET name = seed.name,
-               status = 'published',
-               model = seed.model,
-               description = seed.description,
-               date_updated = now()
-          FROM seed
-         WHERE lower(target.language_code) = lower(seed.language_code)
-         RETURNING lower(target.language_code) AS language_code
-      )
-      INSERT INTO cms_translation_languages (language_code, name, status, model, description, date_created, date_updated)
-      SELECT seed.language_code, seed.name, 'published', seed.model, seed.description, now(), now()
-        FROM seed
-       WHERE NOT EXISTS (
-               SELECT 1 FROM updated WHERE updated.language_code = lower(seed.language_code)
-             )
-         AND NOT EXISTS (
-               SELECT 1 FROM cms_translation_languages existing WHERE lower(existing.language_code) = lower(seed.language_code)
-             );" "seed cms_translation_languages popular-language model defaults" 24; then
-      echo "❌ Could not seed cms_translation_languages after retries."
-      exit 1
-    fi
-
-    echo "🌱 Ensuring default lightweight runtime canary definition exists..."
-    if ! _psql_yb_retry "WITH seed AS (
-      SELECT
-        'cms.translation.pipeline.lightweight'::text AS key,
-        'CMS Translation Pipeline Readiness'::text AS name,
-        'cms.translation'::text AS domain,
-        'published'::text AS status,
-        'Low-impact readiness check for Directus, the CMS content resolver, and the CMS translation service. This does not generate translated content.'::text AS description,
-        true::boolean AS enabled,
-        'low'::text AS impact_level,
-        'Every 15 minutes via runtime-status-lightweight-canary CronJob.'::text AS schedule_hint,
-        900::integer AS max_frequency_seconds,
-        8000::integer AS timeout_ms,
-        jsonb_build_object(
-          'steps',
-          jsonb_build_array(
-            jsonb_build_object('key','directus.health','name','Directus API health','type','http','method','GET','url','http://directus-service.directus.svc.cluster.local:8055/server/health','auth','directus','expect_status',jsonb_build_array(200),'timeout_ms',5000),
-            jsonb_build_object('key','resolver.health','name','CMS content resolver health','type','http','method','GET','url','http://cms-content-resolver.directus.svc.cluster.local:8080/healthz','expect_status',jsonb_build_array(200),'timeout_ms',5000),
-            jsonb_build_object('key','resolver.ready','name','CMS content resolver readiness','type','http','method','GET','url','http://cms-content-resolver.directus.svc.cluster.local:8080/readyz','expect_status',jsonb_build_array(200),'timeout_ms',8000),
-            jsonb_build_object('key','translation.health','name','CMS translation service health','type','http','method','GET','url','http://cms-translation-service.ollama.svc.cluster.local:8080/healthz','expect_status',jsonb_build_array(200),'timeout_ms',5000),
-            jsonb_build_object('key','translation.ready','name','CMS translation service readiness','type','http','method','GET','url','http://cms-translation-service.ollama.svc.cluster.local:8080/readyz','expect_status',jsonb_build_array(200),'timeout_ms',8000)
-          )
-        ) AS config_json,
-        10::integer AS sort
-    )
-    INSERT INTO runtime_canary_definitions (key, name, domain, status, description, enabled, impact_level, schedule_hint, max_frequency_seconds, timeout_ms, config_json, sort, date_created, date_updated)
-    SELECT key, name, domain, status, description, enabled, impact_level, schedule_hint, max_frequency_seconds, timeout_ms, config_json, sort, now(), now()
-      FROM seed
-    ON CONFLICT (key) DO UPDATE
-      SET name = EXCLUDED.name,
-          domain = EXCLUDED.domain,
-          status = EXCLUDED.status,
-          description = EXCLUDED.description,
-          enabled = EXCLUDED.enabled,
-          impact_level = EXCLUDED.impact_level,
-          schedule_hint = EXCLUDED.schedule_hint,
-          max_frequency_seconds = EXCLUDED.max_frequency_seconds,
-          timeout_ms = EXCLUDED.timeout_ms,
-          config_json = EXCLUDED.config_json,
-          sort = EXCLUDED.sort,
-          date_updated = now();" "seed default runtime canary definition" 24; then
-      echo "❌ Could not seed runtime canary definitions after retries."
-      exit 1
-    fi
-
-    echo "🌱 Ensuring notification NiFi runtime canary definitions exist..."
-    if ! _psql_yb_retry "WITH seed AS (
-      SELECT *
-      FROM (VALUES
-        ('nifi.platform-notification.browser-push.dry-run'::text, 'Notification NiFi browser push dry-run'::text, 'Queues a browser push notification canary through Kafka, NiFi, template rendering, executor dry-run delivery, delivery-attempt recording, and terminal status callback.'::text, 'browser_push'::text, 40::integer),
-        ('nifi.platform-notification.email.dry-run'::text, 'Notification NiFi email dry-run'::text, 'Queues an email notification canary through Kafka, NiFi, template rendering, executor dry-run delivery, delivery-attempt recording, and terminal status callback.'::text, 'email'::text, 41::integer),
-        ('nifi.platform-notification.sms.dry-run'::text, 'Notification NiFi SMS dry-run'::text, 'Queues an SMS notification canary through Kafka, NiFi, template rendering, executor dry-run delivery, delivery-attempt recording, and terminal status callback.'::text, 'sms'::text, 42::integer),
-        ('nifi.platform-notification.mobile-push.dry-run'::text, 'Notification NiFi mobile push dry-run'::text, 'Queues a mobile push notification canary through Kafka, NiFi, template rendering, executor dry-run delivery, delivery-attempt recording, and terminal status callback.'::text, 'mobile_push'::text, 43::integer)
-      ) AS v(key, name, description, channel, sort)
-    )
-    INSERT INTO runtime_canary_definitions (key, name, domain, status, description, enabled, impact_level, schedule_hint, max_frequency_seconds, timeout_ms, config_json, sort, date_created, date_updated)
-    SELECT
-      key,
-      name,
-      'nifi.platform-notification',
-      'published',
-      description,
-      true,
-      'low',
-      'Every 15 minutes via runtime-status-lightweight-canary CronJob.',
-      900,
-      60000,
-      jsonb_build_object(
-        'steps',
-        jsonb_build_array(
-          jsonb_build_object(
-            'key', 'notification.' || channel || '.dry_run',
-            'name', name,
-            'type', 'http',
-            'method', 'POST',
-            'url', 'http://platform-notification-service.directus.svc.cluster.local:8080/internal/canaries/notifications',
-            'auth', 'vault',
-            'auth_vault_path', 'secret/data/platform-notification-service/clients/runtime-status-service',
-            'auth_vault_key', 'token',
-            'expect_status', jsonb_build_array(200),
-            'timeout_ms', 60000,
-            'body', jsonb_build_object(
-              'channel', channel,
-              'dry_run', true,
-              'timeout_ms', 45000,
-              'poll_interval_ms', 1000
-            )
-          )
-        )
-      ),
-      sort,
-      now(),
-      now()
-    FROM seed
-    ON CONFLICT (key) DO UPDATE
-      SET name = EXCLUDED.name,
-          domain = EXCLUDED.domain,
-          status = EXCLUDED.status,
-          description = EXCLUDED.description,
-          enabled = EXCLUDED.enabled,
-          impact_level = EXCLUDED.impact_level,
-          schedule_hint = EXCLUDED.schedule_hint,
-          max_frequency_seconds = EXCLUDED.max_frequency_seconds,
-          timeout_ms = EXCLUDED.timeout_ms,
-          config_json = EXCLUDED.config_json,
-          sort = EXCLUDED.sort,
-          date_updated = now();" "seed notification NiFi runtime canary definitions" 24; then
-      echo "❌ Could not seed notification NiFi runtime canary definitions after retries."
-      exit 1
-    fi
-
     echo "🧱 Ensuring cms_content_items.content_key is generated when blank..."
     if ! _psql_yb_retry "CREATE OR REPLACE FUNCTION directus.generate_cms_content_key(_name TEXT, _id UUID)
       RETURNS TEXT
@@ -6202,103 +5489,6 @@ data:
       exit 1
     fi
 
-    if [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
-      echo "🌱 DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=true; reconciling cms_modules from ${MODULES_FILE}..."
-      if [ -f "${MODULES_FILE}" ]; then
-        MODULES_JSON="$(yq -o=json '.' "${MODULES_FILE}" 2>/dev/null || true)"
-        if printf '%s' "${MODULES_JSON}" | jq -e '.modules | type=="array" and length>0' >/dev/null 2>&1; then
-          printf '%s' "${MODULES_JSON}" | jq -c '.modules[]' | while IFS= read -r module; do
-            module_key="$(printf '%s' "$module" | jq -r '.module_key // empty')"
-            module_name="$(printf '%s' "$module" | jq -r '.name // empty')"
-            module_status_raw="$(printf '%s' "$module" | jq -r '.status // "published"')"
-            module_provider_raw="$(printf '%s' "$module" | jq -r '.provider // "radix"')"
-            module_desc="$(printf '%s' "$module" | jq -r '.description // empty')"
-            module_component_type="$(printf '%s' "$module" | jq -r '.component_type // empty')"
-            module_site="$(printf '%s' "$module" | jq -r 'if .site_key == null then "" else (.site_key | tostring) end')"
-            module_props_schema_json="$(printf '%s' "$module" | jq -c '.props_schema // {}')"
-            module_default_props_json="$(printf '%s' "$module" | jq -c '.default_props // {}')"
-
-            if [ -z "${module_key:-}" ] || [ -z "${module_name:-}" ]; then
-              echo "⚠️  skipping invalid module entry (module_key/name required)"
-              continue
-            fi
-
-            module_status="$(printf '%s' "${module_status_raw:-published}" | tr '[:upper:]' '[:lower:]')"
-            if [ "${module_status}" != "published" ] && [ "${module_status}" != "draft" ] && [ "${module_status}" != "archived" ]; then
-              module_status="published"
-            fi
-            module_provider="$(printf '%s' "${module_provider_raw:-radix}" | tr '[:upper:]' '[:lower:]')"
-            if [ -z "${module_provider}" ]; then
-              module_provider="radix"
-            fi
-
-            module_key_sql="$(printf '%s' "$module_key" | sed "s/'/''/g")"
-            module_name_sql="$(printf '%s' "$module_name" | sed "s/'/''/g")"
-            module_status_sql="$(printf '%s' "$module_status" | sed "s/'/''/g")"
-            module_provider_sql="$(printf '%s' "$module_provider" | sed "s/'/''/g")"
-            module_props_schema_sql="$(printf '%s' "$module_props_schema_json" | sed "s/'/''/g")"
-            module_default_props_sql="$(printf '%s' "$module_default_props_json" | sed "s/'/''/g")"
-
-            module_desc_sql="NULL"
-            if [ -n "${module_desc:-}" ]; then
-              module_desc_esc="$(printf '%s' "$module_desc" | sed "s/'/''/g")"
-              module_desc_sql="'${module_desc_esc}'"
-            fi
-            module_component_type_sql="NULL"
-            if [ -n "${module_component_type:-}" ]; then
-              module_component_type_esc="$(printf '%s' "$module_component_type" | sed "s/'/''/g")"
-              module_component_type_sql="'${module_component_type_esc}'"
-            fi
-            module_site_sql="NULL"
-            module_scope_condition="(site_key IS NULL OR site_key='')"
-            if [ -n "${module_site:-}" ]; then
-              module_site_esc="$(printf '%s' "$module_site" | sed "s/'/''/g")"
-              module_site_sql="'${module_site_esc}'"
-              module_scope_condition="site_key='${module_site_esc}'"
-            fi
-
-            existing_module_id="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-              "SELECT id FROM directus.cms_modules WHERE module_key='${module_key_sql}' AND ${module_scope_condition} LIMIT 1;" || true)"
-            existing_module_id="$(printf '%s' "$existing_module_id" | tr -d '\r')"
-            if [ -n "${existing_module_id:-}" ] && [ "${existing_module_id}" != "null" ]; then
-              existing_module_id_sql="$(printf '%s' "$existing_module_id" | sed "s/'/''/g")"
-              if ! _psql_yb_retry "UPDATE cms_modules
-                SET name='${module_name_sql}',
-                    description=${module_desc_sql},
-                    provider='${module_provider_sql}',
-                    component_type=${module_component_type_sql},
-                    status='${module_status_sql}',
-                    site_key=${module_site_sql},
-                    refresh_target='both',
-                    props_schema='${module_props_schema_sql}'::jsonb,
-                    default_props='${module_default_props_sql}'::jsonb,
-                    date_updated=now()
-                WHERE id='${existing_module_id_sql}';" "reconcile module '${module_key}'" 12; then
-                echo "⚠️  skipped module '${module_key}' due to transient DB errors; will retry next rebuild seed reconcile"
-                continue
-              fi
-              echo "INFO: Reconciled module '${module_key}'"
-            else
-              new_module_id="$(cat /proc/sys/kernel/random/uuid)"
-              new_module_id_sql="$(printf '%s' "$new_module_id" | sed "s/'/''/g")"
-              if ! _psql_yb_retry "INSERT INTO cms_modules (id, module_key, name, description, provider, component_type, status, site_key, refresh_target, props_schema, default_props, date_created, date_updated)
-                VALUES ('${new_module_id_sql}', '${module_key_sql}', '${module_name_sql}', ${module_desc_sql}, '${module_provider_sql}', ${module_component_type_sql}, '${module_status_sql}', ${module_site_sql}, 'both', '${module_props_schema_sql}'::jsonb, '${module_default_props_sql}'::jsonb, now(), now());" "seed module '${module_key}'" 12; then
-                echo "⚠️  skipped module '${module_key}' due to transient DB errors; will retry next rebuild seed reconcile"
-                continue
-              fi
-              echo "INFO: Seeded module '${module_key}'"
-            fi
-          done
-        else
-          echo "INFO: no modules configured in ${MODULES_FILE}; skipping optional cms_modules seed."
-        fi
-      else
-        echo "INFO: ${MODULES_FILE} not found; skipping optional cms_modules seed."
-      fi
-    else
-      echo "INFO: DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=false; skipping manifest-managed cms_modules data writes."
-    fi
-    
     echo "🧱 Ensuring cms_page_blocks M2A relation allows cms block collections..."
     psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
       "SET search_path TO directus, public; \
@@ -11749,13 +10939,8 @@ data:
 
         printf '%s' "$SITES_JSON" | jq -c '.sites[]' | while IFS= read -r site; do
           site_key="$(printf '%s' "$site" | jq -r '.site_key // .key // empty')"
-          site_cms_app_id="$(printf '%s' "$site" | jq -r '.cms_app_id // .content_app_id // empty' 2>/dev/null || true)"
           site_app_key="$(printf '%s' "$site" | jq -r '.app_key // .app // .name // .site_key // .key // empty' 2>/dev/null || true)"
           site_realm_raw="$(printf '%s' "$site" | jq -r '.realm // .keycloak_realm // empty' 2>/dev/null || true)"
-          homepage_slug="$(printf '%s' "$site" | jq -r '.homepage_slug // "home"')"
-          homepage_release_channel_raw="$(printf '%s' "$site" | jq -r '.homepage_release_channel // .release_channel // "preview"')"
-          homepage_layout_template_key="$(printf '%s' "$site" | jq -r '.homepage_layout_template_key // .layout_template_key // "spa-default"')"
-          homepage_theme_package_key="$(printf '%s' "$site" | jq -r '.homepage_theme_package_key // .theme_package_key // empty')"
           client_key="$(printf '%s' "$site" | jq -r '.client_key // .clientId // empty')"
           role_name="$(printf '%s' "$site" | jq -r '.role_name // .role // empty')"
           directus_client_id_vault_path="$(printf '%s' "$site" | jq -r '.directus_client_id_vault_path // empty' 2>/dev/null || true)"
@@ -11768,11 +10953,6 @@ data:
           fi
           if [ -z "${role_name:-}" ] || [ "${role_name}" = "null" ]; then
             role_name="$client_key"
-          fi
-          site_cms_app_id="$(printf '%s' "${site_cms_app_id:-}" | tr -d '\r')"
-          if [ -n "${site_cms_app_id:-}" ] && [ "${site_cms_app_id}" != "null" ] && ! printf '%s' "${site_cms_app_id}" | grep -Eq '^[0-9a-fA-F-]{36}$'; then
-            echo "⚠️ invalid cms_app_id for site_key=${site_key}; skipping site entry"
-            continue
           fi
           site_app_key="$(printf '%s' "${site_app_key:-}" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
           if [ -z "${site_app_key:-}" ] || [ "${site_app_key}" = "null" ]; then
@@ -11801,29 +10981,7 @@ data:
             directus_client_id_vault_field="value"
           fi
 
-          if [ -z "${homepage_slug:-}" ] || [ "${homepage_slug}" = "null" ]; then
-            homepage_slug="home"
-          fi
-          if [ -z "${homepage_layout_template_key:-}" ] || [ "${homepage_layout_template_key}" = "null" ]; then
-            homepage_layout_template_key=""
-          fi
-          if [ -z "${homepage_theme_package_key:-}" ] || [ "${homepage_theme_package_key}" = "null" ]; then
-            homepage_theme_package_key=""
-          fi
-          case "$(printf '%s' "${homepage_release_channel_raw:-preview}" | tr '[:upper:]' '[:lower:]')" in
-            preview|prod) homepage_release_channel="$(printf '%s' "${homepage_release_channel_raw:-preview}" | tr '[:upper:]' '[:lower:]')" ;;
-            *) homepage_release_channel="preview" ;;
-          esac
 
-          if [ "${DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED}" = "true" ] || [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
-            if command -v run_site_homepage_mutations >/dev/null 2>&1; then
-              run_site_homepage_mutations
-            else
-              echo "⚠️ Data-mutation helper missing run_site_homepage_mutations; skipping site homepage provisioning."
-            fi
-          else
-            echo "INFO: DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=false; skipping site homepage/content provisioning for site_key='${site_key}'."
-          fi
           # Ensure a per-client Directus service-user token exists in Vault.
           SITE_TOKEN=""
           SITE_VAULT_PATH="secret/data/directus/gravitee/clients/${client_key}"
@@ -12317,94 +11475,8 @@ data:
             if [ "${targets_count:-0}" = "0" ]; then
               echo "⚠️ No cache refresh targets configured for site_key='${site_key}'"
             fi
-            site_prod_cache_refresh_url="$(printf '%s' "${refresh_targets_json}" | jq -r '[.[] | select(.target_key=="prod")][0].endpoint // empty' 2>/dev/null || true)"
-            site_preview_cache_refresh_url="$(printf '%s' "${refresh_targets_json}" | jq -r '[.[] | select(.target_key=="preview")][0].endpoint // empty' 2>/dev/null || true)"
-            site_prod_cache_refresh_url="$(printf '%s' "${site_prod_cache_refresh_url:-}" | tr -d '\r')"
-            site_preview_cache_refresh_url="$(printf '%s' "${site_preview_cache_refresh_url:-}" | tr -d '\r')"
-            site_display_name="$(printf '%s' "$site" | jq -r '.display_name // .name // .site_key // .key // empty' 2>/dev/null || true)"
-            site_display_name="$(printf '%s' "${site_display_name:-}" | tr -d '\r')"
-            if [ -z "${site_display_name:-}" ] || [ "${site_display_name}" = "null" ]; then
-              site_display_name="${site_app_key}"
-            fi
-            site_seed_platform_app_raw="$(printf '%s' "$site" | jq -r '
-              if (has("platform_app_seed") and (.platform_app_seed | type == "object") and (.platform_app_seed | has("enabled"))) then
-                .platform_app_seed.enabled
-              elif has("seed_platform_app") then
-                .seed_platform_app
-              else
-                true
-              end | tostring
-            ' 2>/dev/null || true)"
-            case "$(printf '%s' "${site_seed_platform_app_raw:-true}" | tr '[:upper:]' '[:lower:]')" in
-              0|false|no|off) site_seed_platform_app="false" ;;
-              *) site_seed_platform_app="true" ;;
-            esac
             site_key_sql="$(printf '%s' "${site_key}" | sed "s/'/''/g")"
-            site_cms_app_id_sql="$(printf '%s' "${site_cms_app_id:-}" | sed "s/'/''/g")"
-            site_app_sql="$(printf '%s' "${site_app_key}" | sed "s/'/''/g")"
-            site_realm_sql="$(printf '%s' "${site_realm}" | sed "s/'/''/g")"
-            site_display_name_sql="$(printf '%s' "${site_display_name}" | sed "s/'/''/g")"
-            site_prod_cache_refresh_url_sql="$(printf '%s' "${site_prod_cache_refresh_url}" | sed "s/'/''/g")"
-            site_preview_cache_refresh_url_sql="$(printf '%s' "${site_preview_cache_refresh_url}" | sed "s/'/''/g")"
-            site_cache_refresh_enabled_seed="false"
-            if [ "${refresh_enabled}" = "true" ]; then
-              site_cache_refresh_enabled_seed="true"
-            fi
-
-            platform_app_id="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-              "SELECT id FROM directus.platform_apps WHERE keycloak_realm='${site_realm_sql}' AND app_key='${site_app_sql}' ORDER BY date_created DESC NULLS LAST, id DESC LIMIT 1;" || true)"
-            platform_app_id="$(printf '%s' "${platform_app_id:-}" | tr -d '\r')"
-            if [ -z "${platform_app_id:-}" ] || [ "${platform_app_id}" = "null" ]; then
-              if [ "${site_seed_platform_app}" = "true" ]; then
-                platform_app_id="$(cat /proc/sys/kernel/random/uuid)"
-                platform_app_id_sql="$(printf '%s' "${platform_app_id}" | sed "s/'/''/g")"
-                if ! _psql_yb_retry "INSERT INTO platform_apps (id, cms_app_id, app_key, display_name, status, site_key, keycloak_realm, cloud_provider, deployment_status, domain, cache_refresh_enabled, production_cache_refresh_url, preview_cache_refresh_url, date_created, date_updated)
-                  SELECT '${platform_app_id_sql}', NULLIF('${site_cms_app_id_sql}', '')::uuid, '${site_app_sql}', '${site_display_name_sql}', 'active', '${site_key_sql}', '${site_realm_sql}', 'cloudflare', 'deployed', 'suncoast.systems', ${site_cache_refresh_enabled_seed}, NULLIF('${site_prod_cache_refresh_url_sql}', ''), NULLIF('${site_preview_cache_refresh_url_sql}', ''), now(), now()
-                  WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM platform_apps
-                    WHERE keycloak_realm='${site_realm_sql}'
-                      AND app_key='${site_app_sql}'
-                  );" "seed platform app registry for ${site_realm}/${site_app_key}" 12; then
-                  echo "⚠️ failed to seed platform app registry for realm='${site_realm}', app='${site_app_key}', site_key='${site_key}'"
-                  continue
-                fi
-                platform_app_id="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
-                  "SELECT id FROM directus.platform_apps WHERE keycloak_realm='${site_realm_sql}' AND app_key='${site_app_sql}' ORDER BY date_created DESC NULLS LAST, id DESC LIMIT 1;" || true)"
-                platform_app_id="$(printf '%s' "${platform_app_id:-}" | tr -d '\r')"
-              else
-                echo "ℹ️ platform_apps seed disabled for ${site_realm}/${site_app_key}; waiting for platform deployment pipeline to create the app row."
-                platform_app_id=""
-              fi
-            else
-              platform_app_id_sql="$(printf '%s' "${platform_app_id}" | sed "s/'/''/g")"
-              _psql_yb_retry "UPDATE platform_apps
-                   SET cms_app_id = COALESCE(cms_app_id, NULLIF('${site_cms_app_id_sql}', '')::uuid),
-                       site_key = COALESCE(NULLIF(BTRIM(site_key), ''), '${site_key_sql}'),
-                       cache_refresh_enabled = COALESCE(cache_refresh_enabled, true),
-                       production_cache_refresh_url = CASE
-                         WHEN NULLIF(BTRIM(production_cache_refresh_url), '') IS NULL THEN NULLIF('${site_prod_cache_refresh_url_sql}', '')
-                         WHEN BTRIM(production_cache_refresh_url) ~ '/api/cache/refresh\?mode=refresh$' THEN COALESCE(NULLIF('${site_prod_cache_refresh_url_sql}', ''), production_cache_refresh_url)
-                         ELSE production_cache_refresh_url
-                       END,
-                       preview_cache_refresh_url = CASE
-                         WHEN NULLIF(BTRIM(preview_cache_refresh_url), '') IS NULL THEN NULLIF('${site_preview_cache_refresh_url_sql}', '')
-                         WHEN BTRIM(preview_cache_refresh_url) ~ '/api/cache/refresh\?mode=refresh$' THEN COALESCE(NULLIF('${site_preview_cache_refresh_url_sql}', ''), preview_cache_refresh_url)
-                         ELSE preview_cache_refresh_url
-                       END
-                 WHERE id='${platform_app_id_sql}';" "backfill platform app cache refresh URLs for ${site_realm}/${site_app_key}" 12 || true
-            fi
-            platform_app_id="$(printf '%s' "${platform_app_id:-}" | tr -d '\r')"
             platform_app_id_filter_sql=""
-            if [ -z "${platform_app_id:-}" ] || [ "${platform_app_id}" = "null" ]; then
-              echo "⚠️ No platform_apps row resolved for ${site_realm}/${site_app_key}; checking for other app rows on site_key='${site_key}'"
-              platform_app_id=""
-              platform_app_id_sql=""
-            else
-              platform_app_id_sql="$(printf '%s' "${platform_app_id}" | sed "s/'/''/g")"
-              platform_app_id_filter_sql="OR id='${platform_app_id_sql}'"
-            fi
-
             platform_apps_for_site_jsonl="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
               "SELECT row_to_json(src)::text \
                  FROM ( \
@@ -13210,17 +12282,6 @@ data:
        END \
        \$\$;"
     
-    if [ "${DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED}" = "true" ] || [ "${DIRECTUS_POSTSCHEMA_DATA_MUTATIONS_ENABLED}" = "true" ] || [ "${DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED}" = "true" ]; then
-      if command -v run_directus_settings_mutations >/dev/null 2>&1; then
-        echo "🔄 Applying optional Directus settings seed..."
-        run_directus_settings_mutations
-      else
-        echo "⚠️ Data-mutation helper missing run_directus_settings_mutations; skipping Directus settings update."
-      fi
-    else
-      echo "ℹ️ DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED=false and DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED=false; skipping Directus settings seed."
-    fi
-
     echo "🧩 Reconciling local extension registrations..."
     EXT_TABLE_EXISTS="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
       "SELECT 1 FROM information_schema.tables WHERE table_schema='directus' AND table_name='directus_extensions' LIMIT 1;" || true)"
@@ -13475,39 +12536,6 @@ data:
       echo "⚠️ Could not reconcile CMS Updates tag relationships."
     fi
 
-    # Normalize supported legacy registrations before targeted bindings verify
-    # their fully qualified handler names. Unknown/custom handlers are retained.
-    if command -v run_template_function_runtime_migration >/dev/null 2>&1; then
-      if ! run_template_function_runtime_migration; then
-        echo "WARNING: Template function shared-runtime migration not applied; inspect targeted migration logs."
-      fi
-    fi
-
-    # Bind only the existing external preview Changelog content. Do not block
-    # CMS startup if the live content differs from the expected template.
-    if command -v run_changelog_ssr_preview_mutation >/dev/null 2>&1; then
-      if ! run_changelog_ssr_preview_mutation; then
-        echo "WARNING: Changelog SSR preview binding not applied; inspect targeted migration logs."
-      fi
-    fi
-
-    # Bind the external preview homepage product sections to the request-time
-    # product catalog function. The targeted helper scopes template copies to
-    # this site/channel and refuses ambiguous or unexpected live records.
-    if command -v run_home_products_ssr_preview_mutation >/dev/null 2>&1; then
-      if ! run_home_products_ssr_preview_mutation; then
-        echo "WARNING: Homepage products SSR preview binding not applied; inspect targeted migration logs."
-      fi
-    fi
-
-    # Keep the four external preview participation pages on the exact reviewed
-    # preview-channel bundle. The helper refuses unexpected records and changes
-    # only version and manifestUrl inside each module block's existing props.
-    if command -v run_participation_preview_bundle_mutation >/dev/null 2>&1; then
-      if ! run_participation_preview_bundle_mutation; then
-        echo "WARNING: Participation preview bundle not reconciled; inspect targeted migration logs."
-      fi
-    fi
 
     RECON_DURATION_MS=$(( ($(date +%s) - RECON_STARTED_EPOCH) * 1000 ))
     psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
