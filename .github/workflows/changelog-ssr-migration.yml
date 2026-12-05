@@ -1,14 +1,10 @@
-name: Preview SSR migration tests
+name: Directus manifest validation
 on:
   pull_request:
     paths:
       - 'manifests/19-directus-postschema-script.yaml'
       - 'manifests/19-directus-postschema-data-mutations.yaml'
       - 'manifests/20-directus-deployment.yaml'
-      - 'tests/changelog-ssr/**'
-      - 'tests/home-products-ssr/**'
-      - 'tests/template-functions-runtime/**'
-      - 'tests/participation-server-state/**'
       - '.github/workflows/changelog-ssr-migration.yml'
   workflow_dispatch:
 permissions:
@@ -16,22 +12,6 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: fixture-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-    env:
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: fixture-only
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
       - name: Extract and validate manifest scripts
@@ -41,68 +21,32 @@ jobs:
           import pathlib,yaml
           def read(path):
               return yaml.safe_load(pathlib.Path(path).read_text())
+          def read_all(path):
+              return list(yaml.safe_load_all(pathlib.Path(path).read_text()))
           m=read("manifests/19-directus-postschema-data-mutations.yaml")
           s=m["data"]["directus-postschema-data-mutations.sh"]
-          pathlib.Path("/tmp/changelog-helper.sh").write_text(s)
-          pathlib.Path("/tmp/changelog-mutation.sql").write_text(s.split("<<'CHANGELOG_SQL'\n",1)[1].split("\nCHANGELOG_SQL",1)[0])
-          pathlib.Path("/tmp/home-products-mutation.sql").write_text(s.split("<<'HOME_PRODUCTS_SQL'\n",1)[1].split("\nHOME_PRODUCTS_SQL",1)[0])
-          pathlib.Path("/tmp/template-functions-runtime.sql").write_text(s.split("<<'TEMPLATE_FUNCTION_RUNTIME_SQL'\n",1)[1].split("\nTEMPLATE_FUNCTION_RUNTIME_SQL",1)[0])
-          pathlib.Path("/tmp/participation-server-state.sql").write_text(s.split("<<'PARTICIPATION_BUNDLE_SQL'\n",1)[1].split("\nPARTICIPATION_BUNDLE_SQL",1)[0])
+          pathlib.Path("/tmp/data-mutations.sh").write_text(s)
           p=read("manifests/19-directus-postschema-script.yaml")
           pathlib.Path("/tmp/postschema.sh").write_text(p["data"]["directus-postschema.sh"])
           assert read("manifests/20-directus-deployment.yaml")["kind"]=="Deployment"
+          settings=next(doc for doc in read_all("manifests/10-directus-config.yaml") if doc.get("kind")=="ConfigMap" and doc.get("metadata",{}).get("name")=="directus-settings")
+          assert settings["data"]["settings.yaml"].strip()=="{}"
+          assert yaml.safe_load(read("manifests/16-directus-layout-templates.yaml")["data"]["templates.yaml"])=={"templates": []}
+          assert yaml.safe_load(read("manifests/17-directus-theme-packages.yaml")["data"]["themes.yaml"])=={"themes": []}
+          assert yaml.safe_load(read("manifests/18-directus-modules.yaml")["data"]["modules.yaml"])=={"modules": []}
+
+          forbidden_markers=(
+              "CHANGELOG_SQL",
+              "HOME_PRODUCTS_SQL",
+              "TEMPLATE_FUNCTION_RUNTIME_SQL",
+              "PARTICIPATION_BUNDLE_SQL",
+              "DIRECTUS_POSTSCHEMA_REBUILD_SEED_ENABLED",
+              "DIRECTUS_POSTSCHEMA_SETTINGS_SEED_ENABLED",
+              "DIRECTUS_POSTSCHEMA_LAYOUT_THEME_SEED_ENABLED",
+          )
+          for marker in forbidden_markers:
+              assert marker not in s
+              assert marker not in p["data"]["directus-postschema.sh"]
           PY
-          sh -n /tmp/changelog-helper.sh
+          sh -n /tmp/data-mutations.sh
           sh -n /tmp/postschema.sh
-      - name: Test PostgreSQL fixture and idempotence
-        run: |
-          psql -v ON_ERROR_STOP=1 -f tests/changelog-ssr/fixture.sql
-          (echo 'SET search_path TO directus,public;'; cat /tmp/changelog-mutation.sql) > /tmp/changelog-run.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/changelog-ssr/verify.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/changelog-ssr/verify.sql
-      - name: Verify unexpected template rolls back all changes
-        run: |
-          psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; DELETE FROM cms_template_functions; UPDATE cms_content_templates SET html_template='unexpected' WHERE site_key='external' AND template_key='changelog-entries' AND release_channel='preview';"
-          if psql -v ON_ERROR_STOP=1 -f /tmp/changelog-run.sql; then echo 'Expected mutation to reject unexpected template'; exit 1; fi
-          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
-      - name: Test homepage product SSR fixture and idempotence
-        run: |
-          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/fixture.sql
-          (echo 'SET search_path TO directus,public;'; cat /tmp/home-products-mutation.sql) > /tmp/home-products-run.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/home-products-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/verify.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/home-products-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/verify.sql
-      - name: Verify unexpected homepage product template rolls back all changes
-        run: |
-          psql -v ON_ERROR_STOP=1 -f tests/home-products-ssr/fixture.sql
-          psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; UPDATE cms_content_templates SET html_template='unexpected' WHERE template_key='product-showcase' AND release_channel='preview';"
-          if psql -v ON_ERROR_STOP=1 -f /tmp/home-products-run.sql; then echo 'Expected homepage mutation to reject unexpected template'; exit 1; fi
-          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_products')" = 0
-          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
-          psql -Atc "SELECT count(*) FROM directus.cms_content_templates" | grep -qx 4
-      - name: Test shared runtime registration migration and idempotence
-        run: |
-          psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/fixture.sql
-          (echo 'SET search_path TO directus,public;'; cat /tmp/template-functions-runtime.sql) > /tmp/template-functions-runtime-run.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/template-functions-runtime-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/verify.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/template-functions-runtime-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/template-functions-runtime/verify.sql
-      - name: Test participation server state fixture and idempotence
-        run: |
-          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/fixture.sql
-          (echo 'SET search_path TO directus,public;'; cat /tmp/participation-server-state.sql) > /tmp/participation-server-state-run.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/participation-server-state-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/verify.sql
-          psql -v ON_ERROR_STOP=1 -f /tmp/participation-server-state-run.sql
-          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/verify.sql
-      - name: Verify conflicting participation binding rolls back all changes
-        run: |
-          psql -v ON_ERROR_STOP=1 -f tests/participation-server-state/fixture.sql
-          psql -v ON_ERROR_STOP=1 -c "SET search_path TO directus,public; UPDATE cms_block_module SET props_json=jsonb_set(props_json,'{__serverStateBindings}','{\"input.initialEnrollment\":\"system.other\"}'::jsonb,true) WHERE page_slug='waitlist';"
-          if psql -v ON_ERROR_STOP=1 -f /tmp/participation-server-state-run.sql; then echo 'Expected migration to reject conflicting binding'; exit 1; fi
-          test "$(psql -Atc 'SELECT count(*) FROM directus.cms_template_functions')" = 0
-          test "$(psql -Atc "SELECT count(*) FROM directus.cms_block_module WHERE props_json->>'version'='sha-b7871cd72347'")" = 6

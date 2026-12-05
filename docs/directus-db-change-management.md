@@ -1,4 +1,4 @@
-# Directus DB Change Management (GitOps)
+# Directus DB Change Management
 
 This runbook defines how to make safe database changes for Directus in this repo.
 
@@ -6,21 +6,31 @@ This runbook defines how to make safe database changes for Directus in this repo
 
 This applies to:
 
-- Schema/data/metadata changes in `manifests/19-directus-postschema-script.yaml`.
+- Schema/metadata changes in `manifests/19-directus-postschema-script.yaml`.
 - Reconcile execution controls in `manifests/20-directus-deployment.yaml`.
-- GitOps input data in `manifests/15-directus-sites.yaml`.
-- GitOps input data in `manifests/16-directus-layout-templates.yaml`.
+- Access-control bootstrap in `manifests/15-directus-sites.yaml`.
 - Embedded Directus extension code in `manifests/10-directus-config.yaml`.
+
+Directus record data is outside the GitOps manifest boundary. It is authored and
+stored in the externally hosted Directus database, which is protected by the
+database backup process. This includes pages, blocks, content items, products,
+updates, layout/template rows, themes, modules, notification/email templates,
+translation-language choices, canary definitions, application records,
+organization records, platform-app records, and Directus settings values.
 
 ## Core Rules
 
-1. Make changes only through manifests and Argo sync.
-2. Keep changes idempotent with `CREATE ... IF NOT EXISTS`, `ALTER ... ADD COLUMN IF NOT EXISTS`, and `ON CONFLICT`.
-3. Prefer additive/forward-only patches; avoid dropping columns/tables in routine changes.
-4. Use retries for DB writes that can race by reusing `_psql_yb_retry`.
-5. Respect Directus operation graph constraints:
+1. Make schema, metadata, access-control, runtime, and Kubernetes changes through
+   manifests and Argo sync.
+2. Make record-data changes through Directus or an approved database change. Never
+   publish record values or record seeds in this repository.
+3. Keep schema changes idempotent with `CREATE ... IF NOT EXISTS` and
+   `ALTER ... ADD COLUMN IF NOT EXISTS`.
+4. Prefer additive/forward-only patches; avoid dropping columns/tables in routine changes.
+5. Use retries for DB writes that can race by reusing `_psql_yb_retry`.
+6. Respect Directus operation graph constraints:
    `directus.directus_operations.resolve` and `.reject` are unique; do not create fan-in patterns.
-6. Keep Directus API calls bounded with connect and total timeouts.
+7. Keep Directus API calls bounded with connect and total timeouts.
 
 ## Reconcile Model
 
@@ -37,8 +47,6 @@ Reconcile checksum inputs include:
 
 - `DIRECTUS_POSTSCHEMA_RECONCILE_VERSION`
 - `sites.yaml` SHA
-- `templates.yaml` SHA
-- `settings.yaml` SHA
 - postschema script SHA
 
 This means script-only changes are tracked and can re-run without manual DB edits.
@@ -46,7 +54,7 @@ This means script-only changes are tracked and can re-run without manual DB edit
 ## Change Workflow
 
 1. Edit manifests in Git:
-   DB logic belongs in `manifests/19-directus-postschema-script.yaml`.
+   Schema and metadata logic belongs in `manifests/19-directus-postschema-script.yaml`.
    If behavior must re-run regardless of checksum history, bump `DIRECTUS_POSTSCHEMA_RECONCILE_VERSION` in `manifests/20-directus-deployment.yaml`.
 2. Validate manifests locally:
    `kubectl apply --dry-run=client -f manifests/19-directus-postschema-script.yaml`
@@ -107,8 +115,9 @@ Fix pattern:
 
 ## Operational Guardrails
 
-1. Do not hot-edit DB manually as steady-state practice.
-2. If emergency data correction is needed, follow with a manifest patch that makes desired state explicit.
+1. Do not hot-edit schema, metadata, access control, or runtime configuration as steady-state practice.
+2. Directus record-data changes remain in Directus/the external database and must
+   not be mirrored into public manifests.
 3. Keep `DIRECTUS_POSTSCHEMA_FORCE_RECONCILE=false` by default.
 4. Use `DIRECTUS_POSTSCHEMA_FORCE_RECONCILE=true` only for targeted recovery, then revert.
 
