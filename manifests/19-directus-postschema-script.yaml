@@ -11536,7 +11536,10 @@ data:
           # Provision per-site Directus flows that call the app cache refresh endpoint after content saves.
           # Endpoint URLs are read from Directus-owned rows in platform_apps.
           if [ "${_directus_api_enabled}" = "1" ]; then
-            refresh_enabled_raw="$(printf '%s' "$site" | jq -r '.cache_refresh.enabled // false' 2>/dev/null || true)"
+            # App-owned cache controls and endpoint URLs live in platform_apps.
+            # Site config may disable flow provisioning globally, but its absence
+            # must not disable otherwise configured app deployments.
+            refresh_enabled_raw="$(printf '%s' "$site" | jq -r '.cache_refresh.enabled // true' 2>/dev/null || true)"
             refresh_auth_enabled_raw="$(printf '%s' "$site" | jq -r '.cache_refresh.auth.enabled // true' 2>/dev/null || true)"
             refresh_auth_token_url_raw="$(printf '%s' "$site" | jq -r '.cache_refresh.auth.token_url // empty' 2>/dev/null || true)"
             refresh_auth_scope="$(printf '%s' "$site" | jq -r '.cache_refresh.auth.scope // empty' 2>/dev/null || true)"
@@ -11560,7 +11563,7 @@ data:
     
             refresh_auth_token_url="$(printf '%s' "${refresh_auth_token_url_raw:-}" | tr -d '\r')"
             if [ -z "${refresh_auth_token_url:-}" ] || [ "${refresh_auth_token_url}" = "null" ]; then
-              refresh_auth_token_url="https://auth-origin.suncoast.systems/realms/external/protocol/openid-connect/token"
+              refresh_auth_token_url="https://auth-origin.suncoast.systems/realms/${site_realm}/protocol/openid-connect/token"
             fi
     
             refresh_auth_client_id_vault_path="$(printf '%s' "${refresh_auth_client_id_vault_path:-}" | tr -d '\r')"
@@ -11654,17 +11657,17 @@ data:
                   token_timeout_ms:(.token_timeout_ms // .auth_timeout_ms // .cache_refresh.auth.token_timeout_ms // .cache_refresh.auth.timeout_ms // 20000)
                 }) | map(select(.target_key != "")))
               else
-                [{
-                  target_key:"prod",
-                  enabled:(.cache_refresh.enabled // false),
-                  endpoint:(.cache_refresh.endpoint // "" | tostring),
-                  method:(.cache_refresh.method // "POST" | tostring),
-                  headers:(norm_headers(.cache_refresh.headers)),
-                  retry_attempts:(.cache_refresh.retry_attempts // .cache_refresh.retries // 6),
-                  retry_delay_ms:(.cache_refresh.retry_delay_ms // .cache_refresh.retry_delay // 1500),
-                  request_timeout_ms:(.cache_refresh.request_timeout_ms // .cache_refresh.timeout_ms // 120000),
-                  token_timeout_ms:(.cache_refresh.auth.token_timeout_ms // .cache_refresh.auth.timeout_ms // 20000)
-                }]
+                . as $site | ["prod", "preview"] | map({
+                  target_key:.,
+                  enabled:true,
+                  endpoint:"",
+                  method:($site.cache_refresh.method // "POST" | tostring),
+                  headers:(norm_headers($site.cache_refresh.headers)),
+                  retry_attempts:($site.cache_refresh.retry_attempts // $site.cache_refresh.retries // 6),
+                  retry_delay_ms:($site.cache_refresh.retry_delay_ms // $site.cache_refresh.retry_delay // 1500),
+                  request_timeout_ms:($site.cache_refresh.request_timeout_ms // $site.cache_refresh.timeout_ms // 120000),
+                  token_timeout_ms:($site.cache_refresh.auth.token_timeout_ms // $site.cache_refresh.auth.timeout_ms // 20000)
+                })
               end' 2>/dev/null || true)"
             if [ -z "${refresh_targets_json:-}" ] || [ "${refresh_targets_json}" = "null" ]; then
               refresh_targets_json="[]"
@@ -11751,6 +11754,11 @@ data:
               if [ -z "${platform_app_realm:-}" ] || [ "${platform_app_realm}" = "null" ]; then
                 platform_app_realm="external"
               fi
+              platform_cache_refresh_enabled_raw="$(printf '%s' "${platform_app_cfg_json}" | jq -r '.cache_refresh_enabled // true' 2>/dev/null || true)"
+              case "$(printf '%s' "${platform_cache_refresh_enabled_raw:-}" | tr '[:upper:]' '[:lower:]')" in
+                1|true|yes|on) platform_cache_refresh_enabled="true" ;;
+                *) platform_cache_refresh_enabled="false" ;;
+              esac
               platform_app_id_sql="$(printf '%s' "${platform_app_id}" | sed "s/'/''/g")"
             printf '%s' "${refresh_targets_json}" | jq -c 'sort_by((if (.enabled // false) then 0 else 1 end), .target_key)[]' | while IFS= read -r target; do
               target_key="$(printf '%s' "$target" | jq -r '.target_key // empty' 2>/dev/null || true)"
@@ -11785,6 +11793,12 @@ data:
               esac
 
               target_endpoint_raw="$(printf '%s' "${platform_app_cfg_json}" | jq -r --arg field "${target_endpoint_field}" '.[$field] // ""' 2>/dev/null || true)"
+              target_endpoint_effective="$(printf '%s' "${target_endpoint_raw:-}" | tr -d '\r')"
+              target_endpoint_configured="true"
+              if [ -z "${target_endpoint_effective:-}" ] || [ "${target_endpoint_effective}" = "null" ]; then
+                target_endpoint_configured="false"
+                target_endpoint_effective="platform_apps.${target_endpoint_field} unset"
+              fi
 
               case "$(printf '%s' "${target_enabled_raw:-}" | tr '[:upper:]' '[:lower:]')" in
                 1|true|yes|on) target_enabled="true" ;;
@@ -11851,13 +11865,14 @@ data:
               if [ "${target_enabled}" != "true" ]; then
                 flow_status="inactive"
               fi
-              if [ -z "${platform_app_config_id_effective:-}" ] || [ "${platform_app_config_id_effective}" = "null" ]; then
+              if [ "${platform_cache_refresh_enabled}" != "true" ]; then
                 flow_status="inactive"
               fi
-    
-              target_endpoint_effective="$(printf '%s' "${target_endpoint_raw:-}" | tr -d '\r')"
-              if [ -z "${target_endpoint_effective:-}" ] || [ "${target_endpoint_effective}" = "null" ]; then
-                target_endpoint_effective="platform_apps.${target_endpoint_field} unset"
+              if [ "${target_endpoint_configured}" != "true" ]; then
+                flow_status="inactive"
+              fi
+              if [ -z "${platform_app_config_id_effective:-}" ] || [ "${platform_app_config_id_effective}" = "null" ]; then
+                flow_status="inactive"
               fi
     
               target_headers_effective_json="${target_headers_json}"
