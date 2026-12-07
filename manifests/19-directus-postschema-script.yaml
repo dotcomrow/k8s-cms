@@ -2631,6 +2631,12 @@ data:
          finished_at TIMESTAMPTZ NULL, \
          last_message TEXT NULL, \
          error_message TEXT NULL, \
+         dispatch_lease_id TEXT NULL, \
+         dispatch_lease_until TIMESTAMPTZ NULL, \
+         dispatch_attempts INTEGER NOT NULL DEFAULT 0, \
+         campaign_id UUID NULL, \
+         campaign_run_id UUID NULL, \
+         template_revision_id UUID NULL, \
          date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
          date_updated TIMESTAMPTZ NULL \
        ); \
@@ -2667,6 +2673,12 @@ data:
        ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ; \
        ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS last_message TEXT; \
        ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS error_message TEXT; \
+       ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS dispatch_lease_id TEXT; \
+       ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS dispatch_lease_until TIMESTAMPTZ; \
+       ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS dispatch_attempts INTEGER; \
+       ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS campaign_id UUID; \
+       ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS campaign_run_id UUID; \
+       ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS template_revision_id UUID; \
        ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS date_created TIMESTAMPTZ; \
        ALTER TABLE IF EXISTS platform_notification_requests ADD COLUMN IF NOT EXISTS date_updated TIMESTAMPTZ; \
        ALTER TABLE IF EXISTS platform_notification_requests ALTER COLUMN severity SET DEFAULT 'info'; \
@@ -2680,6 +2692,7 @@ data:
        ALTER TABLE IF EXISTS platform_notification_requests ALTER COLUMN context_json SET DEFAULT '{}'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_requests ALTER COLUMN metadata_json SET DEFAULT '{}'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_requests ALTER COLUMN result_json SET DEFAULT '{}'::jsonb; \
+       ALTER TABLE IF EXISTS platform_notification_requests ALTER COLUMN dispatch_attempts SET DEFAULT 0; \
        ALTER TABLE IF EXISTS platform_notification_requests ALTER COLUMN requested_at SET DEFAULT now(); \
        ALTER TABLE IF EXISTS platform_notification_requests ALTER COLUMN date_created SET DEFAULT now(); \
        UPDATE platform_notification_requests SET severity = 'info' WHERE severity IS NULL OR BTRIM(severity) = ''; \
@@ -2693,6 +2706,7 @@ data:
        UPDATE platform_notification_requests SET context_json = '{}'::jsonb WHERE context_json IS NULL OR jsonb_typeof(context_json) <> 'object'; \
        UPDATE platform_notification_requests SET metadata_json = '{}'::jsonb WHERE metadata_json IS NULL OR jsonb_typeof(metadata_json) <> 'object'; \
        UPDATE platform_notification_requests SET result_json = '{}'::jsonb WHERE result_json IS NULL OR jsonb_typeof(result_json) <> 'object'; \
+       UPDATE platform_notification_requests SET dispatch_attempts = 0 WHERE dispatch_attempts IS NULL; \
        UPDATE platform_notification_requests SET requested_at = now() WHERE requested_at IS NULL; \
        UPDATE platform_notification_requests SET date_created = now() WHERE date_created IS NULL; \
        CREATE INDEX IF NOT EXISTS platform_notification_requests_app_idx ON platform_notification_requests (app_id, date_created DESC); \
@@ -2702,6 +2716,8 @@ data:
        CREATE INDEX IF NOT EXISTS platform_notification_requests_reconcile_queued_idx ON platform_notification_requests (status, queued_at) WHERE status = 'queued' AND queued_at IS NOT NULL; \
        CREATE INDEX IF NOT EXISTS platform_notification_requests_reconcile_started_idx ON platform_notification_requests (status, started_at) WHERE status = 'processing' AND started_at IS NOT NULL; \
        CREATE INDEX IF NOT EXISTS platform_notification_requests_reconcile_requested_idx ON platform_notification_requests (status, requested_at) WHERE status IN ('queued', 'processing') AND requested_at IS NOT NULL; \
+       CREATE INDEX IF NOT EXISTS platform_notification_requests_scheduled_idx ON platform_notification_requests (status, scheduled_for) WHERE status = 'scheduled' AND scheduled_for IS NOT NULL; \
+       CREATE INDEX IF NOT EXISTS platform_notification_requests_dispatch_lease_idx ON platform_notification_requests (status, dispatch_lease_until) WHERE status = 'dispatching'; \
        CREATE UNIQUE INDEX IF NOT EXISTS platform_notification_requests_idempotency_unique ON platform_notification_requests (source, idempotency_key) WHERE idempotency_key IS NOT NULL AND BTRIM(idempotency_key) <> ''; \
        CREATE TABLE IF NOT EXISTS platform_notification_delivery_attempts ( \
          id UUID PRIMARY KEY, \
@@ -2912,6 +2928,12 @@ data:
          body_template TEXT NULL, \
          text_template TEXT NULL, \
          html_template TEXT NULL, \
+         preheader_template TEXT NULL, \
+         editor_document_json JSONB NOT NULL DEFAULT '{"version":1,"blocks":[]}'::jsonb, \
+         message_class TEXT NOT NULL DEFAULT 'transactional', \
+         template_version INTEGER NOT NULL DEFAULT 1, \
+         theme_id UUID NULL, \
+         published_at TIMESTAMPTZ NULL, \
          data_template_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
          options_template_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
          assets_json JSONB NOT NULL DEFAULT '[]'::jsonb, \
@@ -2933,6 +2955,12 @@ data:
        ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS body_template TEXT; \
        ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS text_template TEXT; \
        ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS html_template TEXT; \
+       ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS preheader_template TEXT; \
+       ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS editor_document_json JSONB; \
+       ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS message_class TEXT; \
+       ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS template_version INTEGER; \
+       ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS theme_id UUID; \
+       ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ; \
        ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS data_template_json JSONB; \
        ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS options_template_json JSONB; \
        ALTER TABLE IF EXISTS platform_notification_templates ADD COLUMN IF NOT EXISTS assets_json JSONB; \
@@ -2945,6 +2973,9 @@ data:
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN channels_json SET DEFAULT '[]'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN required_parameters_json SET DEFAULT '[]'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN sample_parameters_json SET DEFAULT '{}'::jsonb; \
+       ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN editor_document_json SET DEFAULT '{"version":1,"blocks":[]}'::jsonb; \
+       ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN message_class SET DEFAULT 'transactional'; \
+       ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN template_version SET DEFAULT 1; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN data_template_json SET DEFAULT '{}'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN options_template_json SET DEFAULT '{}'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN assets_json SET DEFAULT '[]'::jsonb; \
@@ -2956,6 +2987,9 @@ data:
        UPDATE platform_notification_templates SET channels_json = '[]'::jsonb WHERE channels_json IS NULL OR jsonb_typeof(channels_json) <> 'array'; \
        UPDATE platform_notification_templates SET required_parameters_json = '[]'::jsonb WHERE required_parameters_json IS NULL OR jsonb_typeof(required_parameters_json) NOT IN ('array', 'object'); \
        UPDATE platform_notification_templates SET sample_parameters_json = '{}'::jsonb WHERE sample_parameters_json IS NULL OR jsonb_typeof(sample_parameters_json) <> 'object'; \
+       UPDATE platform_notification_templates SET editor_document_json = '{"version":1,"blocks":[]}'::jsonb WHERE editor_document_json IS NULL OR jsonb_typeof(editor_document_json) <> 'object'; \
+       UPDATE platform_notification_templates SET message_class = 'transactional' WHERE message_class IS NULL OR BTRIM(message_class) = ''; \
+       UPDATE platform_notification_templates SET template_version = 1 WHERE template_version IS NULL OR template_version < 1; \
        UPDATE platform_notification_templates SET data_template_json = '{}'::jsonb WHERE data_template_json IS NULL OR jsonb_typeof(data_template_json) <> 'object'; \
        UPDATE platform_notification_templates SET options_template_json = '{}'::jsonb WHERE options_template_json IS NULL OR jsonb_typeof(options_template_json) <> 'object'; \
        UPDATE platform_notification_templates SET assets_json = '[]'::jsonb WHERE assets_json IS NULL OR jsonb_typeof(assets_json) NOT IN ('array', 'object'); \
@@ -3005,6 +3039,90 @@ data:
        UPDATE platform_notification_template_assets SET date_created = now() WHERE date_created IS NULL; \
        CREATE INDEX IF NOT EXISTS platform_notification_template_assets_template_idx ON platform_notification_template_assets (template_id, sort); \
        CREATE INDEX IF NOT EXISTS platform_notification_template_assets_key_idx ON platform_notification_template_assets (notification_key, asset_key); \
+       CREATE TABLE IF NOT EXISTS platform_notification_themes ( \
+         id UUID PRIMARY KEY, \
+         theme_key TEXT NOT NULL, \
+         name TEXT NOT NULL, \
+         description TEXT NULL, \
+         status TEXT NOT NULL DEFAULT 'draft', \
+         theme_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
+         date_updated TIMESTAMPTZ NULL \
+       ); \
+       CREATE UNIQUE INDEX IF NOT EXISTS platform_notification_themes_key_unique ON platform_notification_themes (theme_key); \
+       CREATE TABLE IF NOT EXISTS platform_notification_sender_profiles ( \
+         id UUID PRIMARY KEY, \
+         profile_key TEXT NOT NULL, \
+         name TEXT NOT NULL, \
+         description TEXT NULL, \
+         status TEXT NOT NULL DEFAULT 'draft', \
+         provider_key TEXT NOT NULL DEFAULT 'smtp:default', \
+         channel TEXT NOT NULL DEFAULT 'email', \
+         from_name TEXT NULL, \
+         from_address TEXT NULL, \
+         reply_to_address TEXT NULL, \
+         rate_per_minute INTEGER NOT NULL DEFAULT 60, \
+         batch_size INTEGER NOT NULL DEFAULT 100, \
+         settings_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
+         date_updated TIMESTAMPTZ NULL \
+       ); \
+       CREATE UNIQUE INDEX IF NOT EXISTS platform_notification_sender_profiles_key_unique ON platform_notification_sender_profiles (profile_key); \
+       CREATE TABLE IF NOT EXISTS platform_notification_template_revisions ( \
+         id UUID PRIMARY KEY, \
+         template_id UUID NOT NULL, \
+         version INTEGER NOT NULL, \
+         status TEXT NOT NULL DEFAULT 'published', \
+         snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         published_at TIMESTAMPTZ NOT NULL DEFAULT now(), \
+         published_by UUID NULL, \
+         date_created TIMESTAMPTZ NOT NULL DEFAULT now() \
+       ); \
+       CREATE UNIQUE INDEX IF NOT EXISTS platform_notification_template_revisions_unique ON platform_notification_template_revisions (template_id, version); \
+       CREATE TABLE IF NOT EXISTS platform_notification_campaigns ( \
+         id UUID PRIMARY KEY, \
+         campaign_key TEXT NOT NULL, \
+         name TEXT NOT NULL, \
+         description TEXT NULL, \
+         status TEXT NOT NULL DEFAULT 'draft', \
+         message_class TEXT NOT NULL DEFAULT 'marketing', \
+         template_id UUID NULL, \
+         template_revision_id UUID NULL, \
+         sender_profile_id UUID NULL, \
+         audience_key TEXT NULL, \
+         audience_filter_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         timezone TEXT NOT NULL DEFAULT 'America/New_York', \
+         scheduled_for TIMESTAMPTZ NULL, \
+         recurrence_rule TEXT NULL, \
+         quiet_hours_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         batch_size INTEGER NOT NULL DEFAULT 100, \
+         rate_per_minute INTEGER NOT NULL DEFAULT 60, \
+         metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
+         date_updated TIMESTAMPTZ NULL \
+       ); \
+       CREATE UNIQUE INDEX IF NOT EXISTS platform_notification_campaigns_key_unique ON platform_notification_campaigns (campaign_key); \
+       CREATE INDEX IF NOT EXISTS platform_notification_campaigns_schedule_idx ON platform_notification_campaigns (status, scheduled_for) WHERE status = 'scheduled'; \
+       CREATE TABLE IF NOT EXISTS platform_notification_campaign_runs ( \
+         id UUID PRIMARY KEY, \
+         campaign_id UUID NOT NULL, \
+         status TEXT NOT NULL DEFAULT 'scheduled', \
+         scheduled_for TIMESTAMPTZ NULL, \
+         started_at TIMESTAMPTZ NULL, \
+         finished_at TIMESTAMPTZ NULL, \
+         recipient_count INTEGER NOT NULL DEFAULT 0, \
+         queued_count INTEGER NOT NULL DEFAULT 0, \
+         sent_count INTEGER NOT NULL DEFAULT 0, \
+         failed_count INTEGER NOT NULL DEFAULT 0, \
+         skipped_count INTEGER NOT NULL DEFAULT 0, \
+         summary_json JSONB NOT NULL DEFAULT '{}'::jsonb, \
+         error_message TEXT NULL, \
+         date_created TIMESTAMPTZ NOT NULL DEFAULT now(), \
+         date_updated TIMESTAMPTZ NULL \
+       ); \
+       CREATE INDEX IF NOT EXISTS platform_notification_campaign_runs_campaign_idx ON platform_notification_campaign_runs (campaign_id, date_created DESC); \
        DO \$\$ \
        BEGIN \
          IF to_regclass('directus.platform_apps') IS NOT NULL \
@@ -3066,6 +3184,25 @@ data:
             AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_notification_template_assets_template_id_fkey' AND conrelid = to_regclass('directus.platform_notification_template_assets')) \
             AND NOT EXISTS (SELECT 1 FROM platform_notification_template_assets a WHERE a.template_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM platform_notification_templates t WHERE t.id = a.template_id)) THEN \
            ALTER TABLE platform_notification_template_assets ADD CONSTRAINT platform_notification_template_assets_template_id_fkey FOREIGN KEY (template_id) REFERENCES platform_notification_templates(id) ON DELETE CASCADE; \
+         END IF; \
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_notification_templates_theme_id_fkey' AND conrelid = to_regclass('directus.platform_notification_templates')) \
+            AND NOT EXISTS (SELECT 1 FROM platform_notification_templates t WHERE t.theme_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM platform_notification_themes x WHERE x.id = t.theme_id)) THEN \
+           ALTER TABLE platform_notification_templates ADD CONSTRAINT platform_notification_templates_theme_id_fkey FOREIGN KEY (theme_id) REFERENCES platform_notification_themes(id) ON DELETE SET NULL; \
+         END IF; \
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_notification_template_revisions_template_id_fkey' AND conrelid = to_regclass('directus.platform_notification_template_revisions')) THEN \
+           ALTER TABLE platform_notification_template_revisions ADD CONSTRAINT platform_notification_template_revisions_template_id_fkey FOREIGN KEY (template_id) REFERENCES platform_notification_templates(id) ON DELETE CASCADE; \
+         END IF; \
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_notification_campaigns_template_id_fkey' AND conrelid = to_regclass('directus.platform_notification_campaigns')) THEN \
+           ALTER TABLE platform_notification_campaigns ADD CONSTRAINT platform_notification_campaigns_template_id_fkey FOREIGN KEY (template_id) REFERENCES platform_notification_templates(id) ON DELETE SET NULL; \
+         END IF; \
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_notification_campaigns_template_revision_id_fkey' AND conrelid = to_regclass('directus.platform_notification_campaigns')) THEN \
+           ALTER TABLE platform_notification_campaigns ADD CONSTRAINT platform_notification_campaigns_template_revision_id_fkey FOREIGN KEY (template_revision_id) REFERENCES platform_notification_template_revisions(id) ON DELETE SET NULL; \
+         END IF; \
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_notification_campaigns_sender_profile_id_fkey' AND conrelid = to_regclass('directus.platform_notification_campaigns')) THEN \
+           ALTER TABLE platform_notification_campaigns ADD CONSTRAINT platform_notification_campaigns_sender_profile_id_fkey FOREIGN KEY (sender_profile_id) REFERENCES platform_notification_sender_profiles(id) ON DELETE SET NULL; \
+         END IF; \
+         IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'platform_notification_campaign_runs_campaign_id_fkey' AND conrelid = to_regclass('directus.platform_notification_campaign_runs')) THEN \
+           ALTER TABLE platform_notification_campaign_runs ADD CONSTRAINT platform_notification_campaign_runs_campaign_id_fkey FOREIGN KEY (campaign_id) REFERENCES platform_notification_campaigns(id) ON DELETE CASCADE; \
          END IF; \
          IF to_regclass('directus.platform_notification_browser_subscriptions') IS NOT NULL \
             AND to_regclass('directus.platform_organizations') IS NOT NULL \
@@ -3547,6 +3684,11 @@ data:
       _upsert_collection_meta "platform_email_validation_subscriptions" "mark_email_unread" "Durable listeners that map CRM email-validation events to records that must be updated." "{{email}} | {{status}} | {{date_created}}"
       _upsert_collection_meta "platform_notification_templates" "mark_email_read" "Reusable notification templates resolved by the platform notification service from notification keys and parameters." "{{notification_key}} | {{status}} | {{locale}}"
       _upsert_collection_meta "platform_notification_template_assets" "attachment" "Images, stylesheets, and other reusable assets associated with platform notification templates." "{{asset_key}} | {{asset_type}} | {{status}}"
+      _upsert_collection_meta "platform_notification_themes" "palette" "Reusable communication themes authored in Directus and compiled by the notification service." "{{name}} | {{status}}"
+      _upsert_collection_meta "platform_notification_sender_profiles" "alternate_email" "Non-secret sender identities, provider routing, and delivery limits. Provider credentials remain in Vault." "{{name}} | {{provider_key}} | {{status}}"
+      _upsert_collection_meta "platform_notification_template_revisions" "history" "Immutable published template snapshots used by scheduled communication and campaign runs." "{{template_id}} | v{{version}} | {{status}}"
+      _upsert_collection_meta "platform_notification_campaigns" "campaign" "Newsletter and communication campaigns with audience, schedule, sender, and throttling configuration." "{{name}} | {{status}} | {{scheduled_for}}"
+      _upsert_collection_meta "platform_notification_campaign_runs" "schedule_send" "Durable campaign run history and aggregate delivery counts." "{{campaign_id}} | {{status}} | {{scheduled_for}}"
 
       if ! _psql_yb_retry "DO \$\$
         BEGIN
@@ -10516,6 +10658,15 @@ data:
           _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_delivery_attempts" "create" "${_pn_permissions_json}"
           _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_templates" "read" "${_pn_permissions_json}"
           _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_template_assets" "read" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_themes" "read" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_sender_profiles" "read" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_template_revisions" "read" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_template_revisions" "create" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_campaigns" "read" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_campaigns" "update" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_campaign_runs" "read" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_campaign_runs" "create" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_campaign_runs" "update" "${_pn_permissions_json}"
           role_name="${_pn_saved_role_name}"
         }
 
@@ -11519,6 +11670,15 @@ data:
                 _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_template_assets" "create" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
                 _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_template_assets" "update" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
                 _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_template_assets" "delete" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                for _communications_collection in platform_notification_themes platform_notification_sender_profiles platform_notification_campaigns; do
+                  _upsert_policy_action_permission "${POLICY_ID}" "${_communications_collection}" "read" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                  _upsert_policy_action_permission "${POLICY_ID}" "${_communications_collection}" "create" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                  _upsert_policy_action_permission "${POLICY_ID}" "${_communications_collection}" "update" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                  _upsert_policy_action_permission "${POLICY_ID}" "${_communications_collection}" "delete" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                done
+                _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_template_revisions" "read" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_template_revisions" "create" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_campaign_runs" "read" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
               fi
 
               FLOW_TRIGGER_NAME_PROD="CMS Cache Refresh (${site_realm}/${site_app_key}/prod) - Manual"
