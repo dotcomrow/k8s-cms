@@ -1318,7 +1318,7 @@ spec:
         args:
           - |
             set -eu
-            apk add --no-cache openssh-client >/dev/null
+            apk add --no-cache busybox-extras openssh-client postgresql16-client >/dev/null
 
             while [ ! -f /vault-secrets/db-creds.env ]; do
               echo "⏳ Waiting for /vault-secrets/db-creds.env..."
@@ -1346,6 +1346,28 @@ spec:
             DB_TUNNEL_LOCAL_PORT="${DB_TUNNEL_LOCAL_PORT:-15432}"
             DB_TUNNEL_REMOTE_PORT="${DB_TUNNEL_REMOTE_PORT:-5432}"
             DB_TUNNEL_SSH_PRIVATE_KEY_B64="${DB_TUNNEL_SSH_PRIVATE_KEY_B64:-}"
+            DB_TUNNEL_HEALTH_PORT="${DB_TUNNEL_HEALTH_PORT:-9808}"
+            DB_TUNNEL_HEALTH_INTERVAL_SECONDS="${DB_TUNNEL_HEALTH_INTERVAL_SECONDS:-30}"
+            DB_TUNNEL_HEALTH_TIMEOUT_SECONDS="${DB_TUNNEL_HEALTH_TIMEOUT_SECONDS:-5}"
+            DB_TUNNEL_HEALTH_SLOW_MS="${DB_TUNNEL_HEALTH_SLOW_MS:-750}"
+            DB_TUNNEL_HEALTH_FAILURE_THRESHOLD="${DB_TUNNEL_HEALTH_FAILURE_THRESHOLD:-3}"
+            DB_TUNNEL_HEALTH_RECONNECT_COOLDOWN_SECONDS="${DB_TUNNEL_HEALTH_RECONNECT_COOLDOWN_SECONDS:-600}"
+
+            _positive_integer_or_default() {
+              _candidate_value="$1"
+              _default_value="$2"
+              case "${_candidate_value}" in
+                ''|*[!0-9]*|0) printf '%s' "${_default_value}" ;;
+                *) printf '%s' "${_candidate_value}" ;;
+              esac
+            }
+
+            DB_TUNNEL_HEALTH_PORT="$(_positive_integer_or_default "${DB_TUNNEL_HEALTH_PORT}" 9808)"
+            DB_TUNNEL_HEALTH_INTERVAL_SECONDS="$(_positive_integer_or_default "${DB_TUNNEL_HEALTH_INTERVAL_SECONDS}" 30)"
+            DB_TUNNEL_HEALTH_TIMEOUT_SECONDS="$(_positive_integer_or_default "${DB_TUNNEL_HEALTH_TIMEOUT_SECONDS}" 5)"
+            DB_TUNNEL_HEALTH_SLOW_MS="$(_positive_integer_or_default "${DB_TUNNEL_HEALTH_SLOW_MS}" 750)"
+            DB_TUNNEL_HEALTH_FAILURE_THRESHOLD="$(_positive_integer_or_default "${DB_TUNNEL_HEALTH_FAILURE_THRESHOLD}" 3)"
+            DB_TUNNEL_HEALTH_RECONNECT_COOLDOWN_SECONDS="$(_positive_integer_or_default "${DB_TUNNEL_HEALTH_RECONNECT_COOLDOWN_SECONDS}" 600)"
 
             if [ -z "${DB_TUNNEL_HOST}" ] || [ -z "${DB_TUNNEL_SSH_PRIVATE_KEY_B64}" ]; then
               echo "❌ DB tunnel enabled but DB_TUNNEL_HOST or DB_TUNNEL_SSH_PRIVATE_KEY_B64 is missing."
@@ -1355,6 +1377,90 @@ spec:
             mkdir -p /tmp/directus-db-tunnel
             KEY_FILE="/tmp/directus-db-tunnel/id_ed25519"
             KNOWN_HOSTS_FILE="/tmp/directus-db-tunnel/known_hosts"
+            HEALTH_ROOT="/tmp/directus-db-tunnel-health"
+            HEALTH_FILE="${HEALTH_ROOT}/health.json"
+            METRICS_FILE="${HEALTH_ROOT}/metrics"
+            mkdir -p "${HEALTH_ROOT}"
+
+            LAST_RECONNECT_AT=""
+            LAST_SELF_HEAL_EPOCH=0
+            SELF_HEAL_COUNT=0
+            HEALTH_LATENCY_MS=0
+            HEALTH_PROBE_RC=1
+
+            _write_tunnel_health() {
+              _health_status="$1"
+              _health_reason="$2"
+              _health_latency_ms="$3"
+              _health_failures="$4"
+              _health_checked_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              _health_ok="false"
+              _health_value=0
+              if [ "${_health_status}" = "healthy" ]; then
+                _health_ok="true"
+                _health_value=1
+              fi
+
+              _health_tmp="${HEALTH_FILE}.tmp"
+              printf '{"ok":%s,"status":"%s","reason":"%s","latency_ms":%s,"consecutive_failures":%s,"self_heal_count":%s,"last_checked_at":"%s","last_reconnect_at":"%s"}\n' \
+                "${_health_ok}" "${_health_status}" "${_health_reason}" "${_health_latency_ms}" \
+                "${_health_failures}" "${SELF_HEAL_COUNT}" "${_health_checked_at}" "${LAST_RECONNECT_AT}" \
+                > "${_health_tmp}"
+              mv "${_health_tmp}" "${HEALTH_FILE}"
+
+              _metrics_tmp="${METRICS_FILE}.tmp"
+              {
+                echo '# HELP suncoast_directus_db_tunnel_up Whether the authenticated Directus database tunnel check is healthy.'
+                echo '# TYPE suncoast_directus_db_tunnel_up gauge'
+                echo "suncoast_directus_db_tunnel_up ${_health_value}"
+                echo '# HELP suncoast_directus_db_tunnel_latency_ms Authenticated connection plus SELECT 1 latency through the Directus database tunnel.'
+                echo '# TYPE suncoast_directus_db_tunnel_latency_ms gauge'
+                echo "suncoast_directus_db_tunnel_latency_ms ${_health_latency_ms}"
+                echo '# HELP suncoast_directus_db_tunnel_consecutive_failures Consecutive failed or slow tunnel checks.'
+                echo '# TYPE suncoast_directus_db_tunnel_consecutive_failures gauge'
+                echo "suncoast_directus_db_tunnel_consecutive_failures ${_health_failures}"
+                echo '# HELP suncoast_directus_db_tunnel_self_heals_total Tunnel reconnections requested by the latency watchdog.'
+                echo '# TYPE suncoast_directus_db_tunnel_self_heals_total counter'
+                echo "suncoast_directus_db_tunnel_self_heals_total ${SELF_HEAL_COUNT}"
+              } > "${_metrics_tmp}"
+              mv "${_metrics_tmp}" "${METRICS_FILE}"
+            }
+
+            _log_tunnel_health_event() {
+              _event="$1"
+              _status="$2"
+              _reason="$3"
+              _latency_ms="$4"
+              _failures="$5"
+              _event_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              printf '{"event":"%s","component":"directus-db-tunnel","status":"%s","reason":"%s","latency_ms":%s,"consecutive_failures":%s,"self_heal_count":%s,"timestamp":"%s"}\n' \
+                "${_event}" "${_status}" "${_reason}" "${_latency_ms}" "${_failures}" "${SELF_HEAL_COUNT}" "${_event_at}"
+            }
+
+            _write_tunnel_health "starting" "tunnel_starting" 0 0
+            httpd -f -p "${DB_TUNNEL_HEALTH_PORT}" -h "${HEALTH_ROOT}" &
+            HEALTH_HTTP_PID="$!"
+
+            _authenticated_tunnel_probe() {
+              _probe_started_ms="$(date +%s%3N)"
+              if timeout "${DB_TUNNEL_HEALTH_TIMEOUT_SECONDS}" env \
+                PGPASSWORD="${DB_PASSWORD}" \
+                PGCONNECT_TIMEOUT="${DB_TUNNEL_HEALTH_TIMEOUT_SECONDS}" \
+                psql \
+                  -h 127.0.0.1 \
+                  -p "${DB_TUNNEL_LOCAL_PORT}" \
+                  -U "${DB_USER}" \
+                  -d "${DB_DATABASE}" \
+                  -Atq \
+                  -c 'SELECT 1' >/dev/null 2>&1; then
+                HEALTH_PROBE_RC=0
+              else
+                HEALTH_PROBE_RC="$?"
+              fi
+              _probe_finished_ms="$(date +%s%3N)"
+              HEALTH_LATENCY_MS="$((_probe_finished_ms - _probe_started_ms))"
+              [ "${HEALTH_PROBE_RC}" -eq 0 ]
+            }
             if printf '%s' "${DB_TUNNEL_SSH_PRIVATE_KEY_B64}" | base64 --decode > "${KEY_FILE}" 2>/dev/null; then
               true
             elif printf '%s' "${DB_TUNNEL_SSH_PRIVATE_KEY_B64}" | base64 -d > "${KEY_FILE}" 2>/dev/null; then
@@ -1385,7 +1491,12 @@ spec:
             }
 
             while true; do
+              if ! kill -0 "${HEALTH_HTTP_PID}" >/dev/null 2>&1; then
+                echo "❌ DB tunnel health endpoint stopped unexpectedly."
+                exit 1
+              fi
               _attempted_any="false"
+              TUNNEL_RECONNECT_REQUESTED="false"
               _old_ifs="${IFS}"
               IFS=','
               for _candidate in ${DB_TUNNEL_USER_CANDIDATES}; do
@@ -1430,7 +1541,64 @@ spec:
                 done
 
                 if [ "${TUNNEL_VERIFIED}" = "true" ]; then
-                  wait "${TUNNEL_PID}" || true
+                  LAST_RECONNECT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                  _consecutive_failures=0
+                  _last_reported_status="starting"
+
+                  while kill -0 "${TUNNEL_PID}" >/dev/null 2>&1; do
+                    if ! kill -0 "${HEALTH_HTTP_PID}" >/dev/null 2>&1; then
+                      echo "❌ DB tunnel health endpoint stopped unexpectedly."
+                      exit 1
+                    fi
+                    if _authenticated_tunnel_probe; then
+                      if [ "${HEALTH_LATENCY_MS}" -le "${DB_TUNNEL_HEALTH_SLOW_MS}" ]; then
+                        _probe_status="healthy"
+                        _probe_reason="authenticated_probe_ok"
+                        _consecutive_failures=0
+                      else
+                        _probe_status="degraded"
+                        _probe_reason="authenticated_probe_slow"
+                        _consecutive_failures="$((_consecutive_failures + 1))"
+                      fi
+                    else
+                      _probe_status="critical"
+                      _probe_reason="authenticated_probe_failed"
+                      _consecutive_failures="$((_consecutive_failures + 1))"
+                    fi
+
+                    _write_tunnel_health "${_probe_status}" "${_probe_reason}" "${HEALTH_LATENCY_MS}" "${_consecutive_failures}"
+                    if [ "${_probe_status}" != "healthy" ] || [ "${_last_reported_status}" != "healthy" ]; then
+                      _log_tunnel_health_event "health_check" "${_probe_status}" "${_probe_reason}" "${HEALTH_LATENCY_MS}" "${_consecutive_failures}"
+                    fi
+                    _last_reported_status="${_probe_status}"
+
+                    if [ "${_consecutive_failures}" -ge "${DB_TUNNEL_HEALTH_FAILURE_THRESHOLD}" ]; then
+                      _now_epoch="$(date +%s)"
+                      _seconds_since_self_heal="$((_now_epoch - LAST_SELF_HEAL_EPOCH))"
+                      if [ "${LAST_SELF_HEAL_EPOCH}" -eq 0 ] || [ "${_seconds_since_self_heal}" -ge "${DB_TUNNEL_HEALTH_RECONNECT_COOLDOWN_SECONDS}" ]; then
+                        SELF_HEAL_COUNT="$((SELF_HEAL_COUNT + 1))"
+                        LAST_SELF_HEAL_EPOCH="${_now_epoch}"
+                        _log_tunnel_health_event "self_heal" "recovering" "reconnecting_degraded_tunnel" "${HEALTH_LATENCY_MS}" "${_consecutive_failures}"
+                        _write_tunnel_health "recovering" "reconnecting_degraded_tunnel" "${HEALTH_LATENCY_MS}" "${_consecutive_failures}"
+                        kill "${TUNNEL_PID}" >/dev/null 2>&1 || true
+                        wait "${TUNNEL_PID}" >/dev/null 2>&1 || true
+                        TUNNEL_RECONNECT_REQUESTED="true"
+                        break
+                      fi
+                      _log_tunnel_health_event "self_heal_suppressed" "degraded" "reconnect_cooldown_active" "${HEALTH_LATENCY_MS}" "${_consecutive_failures}"
+                    fi
+
+                    sleep "${DB_TUNNEL_HEALTH_INTERVAL_SECONDS}"
+                  done
+
+                  if [ "${TUNNEL_RECONNECT_REQUESTED}" = "true" ]; then
+                    echo "⚠️ DB SSH tunnel watchdog requested a reconnect."
+                    break
+                  fi
+
+                  wait "${TUNNEL_PID}" >/dev/null 2>&1 || true
+                  _write_tunnel_health "critical" "ssh_process_exited" "${HEALTH_LATENCY_MS}" "${_consecutive_failures}"
+                  _log_tunnel_health_event "disconnect" "critical" "ssh_process_exited" "${HEALTH_LATENCY_MS}" "${_consecutive_failures}"
                   echo "⚠️ DB SSH tunnel disconnected/failed for user ${DB_TUNNEL_USER_TRY}; trying next candidate..."
                 else
                   SSH_ERR="$(tail -n 2 "${SSH_ERR_FILE}" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]\{1,\}/ /g' || true)"
@@ -1445,12 +1613,33 @@ spec:
                 sleep 1
               done
               IFS="${_old_ifs}"
+              if [ "${TUNNEL_RECONNECT_REQUESTED}" = "true" ]; then
+                sleep 1
+                continue
+              fi
               if [ "${_attempted_any}" != "true" ]; then
                 echo "❌ No DB tunnel users configured in DB_TUNNEL_USER_CANDIDATES."
               fi
               echo "⚠️ DB SSH tunnel attempts exhausted; retrying in 3s..."
               sleep 3
             done
+        ports:
+          - name: tunnel-health
+            containerPort: 9808
+            protocol: TCP
+        env:
+          - name: DB_TUNNEL_HEALTH_PORT
+            value: "9808"
+          - name: DB_TUNNEL_HEALTH_INTERVAL_SECONDS
+            value: "30"
+          - name: DB_TUNNEL_HEALTH_TIMEOUT_SECONDS
+            value: "5"
+          - name: DB_TUNNEL_HEALTH_SLOW_MS
+            value: "750"
+          - name: DB_TUNNEL_HEALTH_FAILURE_THRESHOLD
+            value: "3"
+          - name: DB_TUNNEL_HEALTH_RECONNECT_COOLDOWN_SECONDS
+            value: "600"
         volumeMounts:
           - name: vault-secrets
             mountPath: /vault-secrets

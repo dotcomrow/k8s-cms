@@ -69,3 +69,22 @@ spec:
     targetPort: 8055
     protocol: TCP
   type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: directus-db-tunnel-health
+  namespace: directus
+  labels:
+    app.kubernetes.io/name: directus-db-tunnel-health
+    app.kubernetes.io/component: database-connectivity
+    app.kubernetes.io/part-of: directus-cms
+spec:
+  selector:
+    app: directus
+  ports:
+  - name: http
+    port: 9808
+    targetPort: tunnel-health
+    protocol: TCP
+  type: ClusterIP
