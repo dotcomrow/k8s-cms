@@ -2929,7 +2929,7 @@ data:
          text_template TEXT NULL, \
          html_template TEXT NULL, \
          preheader_template TEXT NULL, \
-         editor_document_json JSONB NOT NULL DEFAULT '{"version":1,"blocks":[]}'::jsonb, \
+         editor_document_json JSONB NOT NULL DEFAULT '{\"version\":1,\"blocks\":[]}'::jsonb, \
          message_class TEXT NOT NULL DEFAULT 'transactional', \
          template_version INTEGER NOT NULL DEFAULT 1, \
          theme_id UUID NULL, \
@@ -2973,7 +2973,7 @@ data:
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN channels_json SET DEFAULT '[]'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN required_parameters_json SET DEFAULT '[]'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN sample_parameters_json SET DEFAULT '{}'::jsonb; \
-       ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN editor_document_json SET DEFAULT '{"version":1,"blocks":[]}'::jsonb; \
+       ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN editor_document_json SET DEFAULT '{\"version\":1,\"blocks\":[]}'::jsonb; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN message_class SET DEFAULT 'transactional'; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN template_version SET DEFAULT 1; \
        ALTER TABLE IF EXISTS platform_notification_templates ALTER COLUMN data_template_json SET DEFAULT '{}'::jsonb; \
@@ -2987,7 +2987,7 @@ data:
        UPDATE platform_notification_templates SET channels_json = '[]'::jsonb WHERE channels_json IS NULL OR jsonb_typeof(channels_json) <> 'array'; \
        UPDATE platform_notification_templates SET required_parameters_json = '[]'::jsonb WHERE required_parameters_json IS NULL OR jsonb_typeof(required_parameters_json) NOT IN ('array', 'object'); \
        UPDATE platform_notification_templates SET sample_parameters_json = '{}'::jsonb WHERE sample_parameters_json IS NULL OR jsonb_typeof(sample_parameters_json) <> 'object'; \
-       UPDATE platform_notification_templates SET editor_document_json = '{"version":1,"blocks":[]}'::jsonb WHERE editor_document_json IS NULL OR jsonb_typeof(editor_document_json) <> 'object'; \
+       UPDATE platform_notification_templates SET editor_document_json = '{\"version\":1,\"blocks\":[]}'::jsonb WHERE editor_document_json IS NULL OR jsonb_typeof(editor_document_json) <> 'object'; \
        UPDATE platform_notification_templates SET message_class = 'transactional' WHERE message_class IS NULL OR BTRIM(message_class) = ''; \
        UPDATE platform_notification_templates SET template_version = 1 WHERE template_version IS NULL OR template_version < 1; \
        UPDATE platform_notification_templates SET data_template_json = '{}'::jsonb WHERE data_template_json IS NULL OR jsonb_typeof(data_template_json) <> 'object'; \
