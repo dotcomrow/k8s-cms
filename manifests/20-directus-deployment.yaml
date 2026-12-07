@@ -1437,12 +1437,16 @@ spec:
                 "${_event}" "${_status}" "${_reason}" "${_latency_ms}" "${_failures}" "${SELF_HEAL_COUNT}" "${_event_at}"
             }
 
+            _monotonic_milliseconds() {
+              awk '{ printf "%.0f\n", $1 * 1000 }' /proc/uptime
+            }
+
             _write_tunnel_health "starting" "tunnel_starting" 0 0
             httpd -f -p "${DB_TUNNEL_HEALTH_PORT}" -h "${HEALTH_ROOT}" &
             HEALTH_HTTP_PID="$!"
 
             _authenticated_tunnel_probe() {
-              _probe_started_ms="$(date +%s%3N)"
+              _probe_started_ms="$(_monotonic_milliseconds)"
               if timeout "${DB_TUNNEL_HEALTH_TIMEOUT_SECONDS}" env \
                 PGPASSWORD="${DB_PASSWORD}" \
                 PGCONNECT_TIMEOUT="${DB_TUNNEL_HEALTH_TIMEOUT_SECONDS}" \
@@ -1457,7 +1461,7 @@ spec:
               else
                 HEALTH_PROBE_RC="$?"
               fi
-              _probe_finished_ms="$(date +%s%3N)"
+              _probe_finished_ms="$(_monotonic_milliseconds)"
               HEALTH_LATENCY_MS="$((_probe_finished_ms - _probe_started_ms))"
               [ "${HEALTH_PROBE_RC}" -eq 0 ]
             }
