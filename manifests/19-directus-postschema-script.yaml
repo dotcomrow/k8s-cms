@@ -10980,9 +10980,6 @@ data:
           fi
         }
 
-        _upsert_translation_prewarm_flow "CMS Content Translation Prewarm - Create" "items.create" '{{ $trigger.key }}' "items.create" 201
-        _upsert_translation_prewarm_flow "CMS Content Translation Prewarm - Update" "items.update" '{{ $trigger.keys[0] }}' "items.update" 241
-    
         _vault_kv_read_field() {
           _path="$1"
           _field="$2"
@@ -11247,6 +11244,13 @@ data:
           else
             echo "⚠️ Could not read secret/data/directus/admin from Vault (HTTP ${ADMIN_CREDS_CODE}); skipping flow reconciliation"
           fi
+        fi
+
+        if [ "${_directus_api_enabled}" = "1" ]; then
+          _upsert_translation_prewarm_flow "CMS Content Translation Prewarm - Create" "items.create" '{{ $trigger.key }}' "items.create" 201
+          _upsert_translation_prewarm_flow "CMS Content Translation Prewarm - Update" "items.update" '{{ $trigger.keys[0] }}' "items.update" 241
+        else
+          echo "⚠️ Directus API authentication unavailable; skipping translation prewarm flow reconciliation."
         fi
 
         # Ensure admin-capable policies can manually trigger flows from Directus UI.
