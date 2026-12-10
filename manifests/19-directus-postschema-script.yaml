@@ -518,6 +518,8 @@ data:
            ('cms_modules'), \
            ('cms_apps'), \
            ('cms_products'), \
+           ('cms_billing_pages'), \
+           ('cms_billing_settings'), \
            ('platform_organizations'), \
            ('platform_apps'), \
            ('platform_app_operations'), \
@@ -950,6 +952,10 @@ data:
            CROSS JOIN (VALUES ('cms_apps'), ('platform_apps')) collections(collection) \
            UNION ALL \
            SELECT 'cms-site-internal', 'platform_notification_browser_subscriptions', 'read' \
+           UNION ALL \
+           SELECT 'cms-site-internal', collection, action \
+           FROM (VALUES ('cms_billing_pages'), ('cms_billing_settings')) billing_collections(collection) \
+           CROSS JOIN (VALUES ('read'), ('create'), ('update')) billing_actions(action) \
            UNION ALL \
            SELECT 'cms-site-internal', collection, action \
            FROM (VALUES \
@@ -3339,6 +3345,32 @@ data:
       exit 1
     fi
 
+    # Billing authoring records include fulfillment bindings. Only the internal
+    # editor and an explicitly scoped billing reader need access.
+    if ! _psql_yb_retry "SET search_path TO directus, public; \
+      CREATE TABLE IF NOT EXISTS cms_billing_pages ( \
+        id UUID PRIMARY KEY, \
+        slug TEXT NOT NULL UNIQUE CHECK (slug ~ '^[a-z][a-z0-9-]{0,62}$'), \
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published','archived')), \
+        name TEXT NOT NULL CHECK (BTRIM(name) <> ''), \
+        description TEXT NOT NULL DEFAULT '', \
+        image_id UUID NULL REFERENCES directus_files(id) ON DELETE RESTRICT, \
+        image_alt TEXT NOT NULL DEFAULT '', \
+        app_url TEXT NOT NULL DEFAULT '', \
+        required_groups JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(required_groups) = 'array'), \
+        plans JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(plans) = 'array'), \
+        CHECK (status <> 'published' OR (BTRIM(description) <> '' AND image_id IS NOT NULL AND \
+          BTRIM(image_alt) <> '' AND app_url LIKE 'https://%' AND jsonb_array_length(plans) > 0)) \
+      ); \
+      CREATE TABLE IF NOT EXISTS cms_billing_settings ( \
+        id TEXT PRIMARY KEY CHECK (id = 'preview'), \
+        billing_origin TEXT NOT NULL CHECK (billing_origin ~ '^https://[a-z0-9.-]+[.]suncoast[.]systems$'), \
+        stripe_portal_configuration_id TEXT NOT NULL CHECK (stripe_portal_configuration_id ~ '^bpc_[A-Za-z0-9]+$') \
+      );" "ensure CMS billing pages and settings" 24; then
+      echo "❌ Could not reconcile CMS billing pages after retries."
+      exit 1
+    fi
+
     # Public status components are presentation-safe records. Checks keep their
     # source details server-side and are resolved only by runtime-status-service.
     echo "🧱 Ensuring configurable public status registry exists..."
@@ -3672,6 +3704,8 @@ data:
       _upsert_collection_meta "cms_apps" "web_asset" "Logical applications that own CMS pages across internal and external site boundaries." "{{display_name}} ({{app_key}})"
       _upsert_collection_meta "cms_app_sites" "settings" "Site-specific shell settings for a logical CMS application. One row controls every page in an app and site-key scope." "{{app_id}} | {{site_key}}"
       _upsert_collection_meta "cms_products" "inventory_2" "Structured public product catalog used by external homepage and Products page live-data functions." "{{name}} | {{lifecycle_stage}} | {{release_channel}}"
+      _upsert_collection_meta "cms_billing_pages" "subscriptions" "Internal authoring records for application signup and subscription offers." "{{name}} | {{status}}"
+      _upsert_collection_meta "cms_billing_settings" "settings" "Non-secret configuration for the Stripe billing sandbox." "{{id}} | {{billing_origin}}"
       _upsert_collection_meta "cms_status_components" "monitor_heart" "Public-facing status components. Add, group, order, aggregate, or place a component in maintenance without changing application code." "{{name}} | {{release_channel}}"
       _upsert_collection_meta "cms_status_checks" "health_and_safety" "Server-side health sources for public components. Source configuration is never included in the public status payload." "{{name}} | {{source_type}}"
       _upsert_collection_meta "platform_organizations" "corporate_fare" "Platform organizations used by the internal Organization Management page." "{{name}}"
@@ -9583,6 +9617,17 @@ data:
       _upsert_content_item_field_meta "published_at" "datetime" "half" 19 "${cms_product_published_at_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "seo_title" "input" "full" 20 "${cms_product_seo_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "seo_description" "input-multiline" "full" 21 "${cms_product_seo_note_sql}" "" false false "cms_products"
+      _upsert_content_item_field_meta "slug" "input" "half" 1 "Stable signup route segment." "" true false "cms_billing_pages"
+      _upsert_content_item_field_meta "name" "input" "half" 2 "Application name shown at signup." "" true false "cms_billing_pages"
+      _upsert_select_dropdown_field_meta "cms_billing_pages" "status" 3 "half" "Controls publication to the billing preview." "${status_options_json}" "${status_display_options_json}" true false
+      _upsert_content_item_field_meta "description" "input-multiline" "full" 4 "Signup page introduction." "" false false "cms_billing_pages"
+      _upsert_content_item_field_meta "image_id" "file" "half" 5 "Managed Directus image displayed on the signup page." "" false false "cms_billing_pages"
+      _upsert_content_item_field_meta "image_alt" "input" "half" 6 "Alternative text for the signup image." "" false false "cms_billing_pages"
+      _upsert_content_item_field_meta "app_url" "input" "full" 7 "Application URL provided after activation." "" false false "cms_billing_pages"
+      _upsert_content_item_field_meta "required_groups" "input-code" "full" 8 "Group keys required by all plans." "${platform_json_options_json}" false false "cms_billing_pages"
+      _upsert_content_item_field_meta "plans" "input-code" "full" 9 "Plan copy, prices, Stripe sandbox Price IDs, and additional group keys." "${platform_json_options_json}" false false "cms_billing_pages"
+      _upsert_content_item_field_meta "billing_origin" "input" "half" 1 "Approved HTTPS origin for the billing preview." "" true false "cms_billing_settings"
+      _upsert_content_item_field_meta "stripe_portal_configuration_id" "input" "half" 2 "Billing portal configuration ID from the Stripe sandbox." "" true false "cms_billing_settings"
       _upsert_content_item_field_meta "component_key" "input" "half" 1 "Stable public component key." "" true false "cms_status_components"
       _upsert_content_item_field_meta "name" "input" "half" 2 "Public component name." "" true false "cms_status_components"
       _upsert_content_item_field_meta "status" "select-dropdown" "half" 3 "Only published components appear publicly." "${status_options_json}" true false "cms_status_components"
@@ -11666,6 +11711,10 @@ data:
               if [ "${site_key:-}" = "internal" ] || [ "${role_name:-}" = "cms-site-internal" ]; then
                 PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON="$(_json_empty_for_type "${PERMISSIONS_TYPE:-}")"
                 _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_browser_subscriptions" "read" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                for _billing_action in read create update; do
+                  _upsert_policy_action_permission "${POLICY_ID}" "cms_billing_pages" "${_billing_action}" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                  _upsert_policy_action_permission "${POLICY_ID}" "cms_billing_settings" "${_billing_action}" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
+                done
                 _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_templates" "read" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
                 _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_templates" "create" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
                 _upsert_policy_action_permission "${POLICY_ID}" "platform_notification_templates" "update" "${PLATFORM_NOTIFICATION_TEMPLATE_PERMISSIONS_JSON}"
