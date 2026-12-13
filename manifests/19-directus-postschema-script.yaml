@@ -3478,7 +3478,7 @@ data:
     if ! _psql_yb_retry "SET search_path TO directus, public; \
       CREATE TABLE IF NOT EXISTS cms_billing_pages ( \
         id UUID PRIMARY KEY, \
-        slug TEXT NOT NULL UNIQUE CHECK (slug ~ '^[a-z][a-z0-9-]{0,62}$'), \
+        slug TEXT NOT NULL CHECK (slug ~ '^[a-z][a-z0-9-]{0,62}$'), \
         status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published','archived')), \
         name TEXT NOT NULL CHECK (BTRIM(name) <> ''), \
         description TEXT NOT NULL DEFAULT '', \
@@ -3491,10 +3491,26 @@ data:
           BTRIM(image_alt) <> '' AND app_url LIKE 'https://%' AND jsonb_array_length(plans) > 0)) \
       ); \
       CREATE TABLE IF NOT EXISTS cms_billing_settings ( \
-        id TEXT PRIMARY KEY CHECK (id = 'preview'), \
+        id TEXT PRIMARY KEY, \
         billing_origin TEXT NOT NULL CHECK (billing_origin ~ '^https://[a-z0-9.-]+[.]suncoast[.]systems$'), \
         stripe_portal_configuration_id TEXT NOT NULL CHECK (stripe_portal_configuration_id ~ '^bpc_[A-Za-z0-9]+$') \
-      );" "ensure CMS billing pages and settings" 24; then
+      ); \
+      ALTER TABLE cms_billing_pages ADD COLUMN IF NOT EXISTS release_channel TEXT NOT NULL DEFAULT 'preview'; \
+      DO \$\$ BEGIN \
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'cms_billing_pages'::regclass \
+                         AND conname = 'cms_billing_pages_release_channel_check') THEN \
+          ALTER TABLE cms_billing_pages ADD CONSTRAINT cms_billing_pages_release_channel_check \
+            CHECK (release_channel IN ('preview','prod')); \
+        END IF; \
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'cms_billing_settings'::regclass \
+                         AND conname = 'cms_billing_settings_channel_check') THEN \
+          ALTER TABLE cms_billing_settings ADD CONSTRAINT cms_billing_settings_channel_check \
+            CHECK (id IN ('preview','prod')); \
+        END IF; \
+      END \$\$; \
+      CREATE UNIQUE INDEX IF NOT EXISTS cms_billing_pages_channel_slug_uidx ON cms_billing_pages (release_channel, slug); \
+      ALTER TABLE cms_billing_pages DROP CONSTRAINT IF EXISTS cms_billing_pages_slug_key; \
+      ALTER TABLE cms_billing_settings DROP CONSTRAINT IF EXISTS cms_billing_settings_id_check;" "ensure CMS billing pages and settings" 24; then
       echo "❌ Could not reconcile CMS billing pages after retries."
       exit 1
     fi
@@ -9774,15 +9790,16 @@ data:
       _upsert_content_item_field_meta "seo_description" "input-multiline" "full" 21 "${cms_product_seo_note_sql}" "" false false "cms_products"
       _upsert_content_item_field_meta "slug" "input" "half" 1 "Stable signup route segment." "" true false "cms_billing_pages"
       _upsert_content_item_field_meta "name" "input" "half" 2 "Application name shown at signup." "" true false "cms_billing_pages"
-      _upsert_select_dropdown_field_meta "cms_billing_pages" "status" 3 "half" "Controls publication to the billing preview." "${status_options_json}" "${status_display_options_json}" true false
+      _upsert_select_dropdown_field_meta "cms_billing_pages" "status" 3 "half" "Controls publication in the selected release channel." "${status_options_json}" "${status_display_options_json}" true false
       _upsert_content_item_field_meta "description" "input-multiline" "full" 4 "Signup page introduction." "" false false "cms_billing_pages"
       _upsert_content_item_field_meta "image_id" "file" "half" 5 "Managed Directus image displayed on the signup page." "" false false "cms_billing_pages"
       _upsert_content_item_field_meta "image_alt" "input" "half" 6 "Alternative text for the signup image." "" false false "cms_billing_pages"
       _upsert_content_item_field_meta "app_url" "input" "full" 7 "Application URL provided after activation." "" false false "cms_billing_pages"
       _upsert_content_item_field_meta "required_groups" "input-code" "full" 8 "Group keys required by all plans." "${platform_json_options_json}" false false "cms_billing_pages"
-      _upsert_content_item_field_meta "plans" "input-code" "full" 9 "Plan copy, prices, Stripe sandbox Price IDs, and additional group keys." "${platform_json_options_json}" false false "cms_billing_pages"
-      _upsert_content_item_field_meta "billing_origin" "input" "half" 1 "Approved HTTPS origin for the billing preview." "" true false "cms_billing_settings"
-      _upsert_content_item_field_meta "stripe_portal_configuration_id" "input" "half" 2 "Billing portal configuration ID from the Stripe sandbox." "" true false "cms_billing_settings"
+      _upsert_content_item_field_meta "plans" "input-code" "full" 9 "Plan copy, provider prices, group keys, and fulfillment rules." "${platform_json_options_json}" false false "cms_billing_pages"
+      _upsert_select_dropdown_field_meta "cms_billing_pages" "release_channel" 10 "half" "Release channel for this offer." "${release_channel_options_json}" "${release_channel_display_options_json}" true false
+      _upsert_content_item_field_meta "billing_origin" "input" "half" 1 "Approved HTTPS billing origin for this release channel." "" true false "cms_billing_settings"
+      _upsert_content_item_field_meta "stripe_portal_configuration_id" "input" "half" 2 "Stripe Customer Portal configuration ID for this release channel." "" true false "cms_billing_settings"
       _upsert_content_item_field_meta "component_key" "input" "half" 1 "Stable public component key." "" true false "cms_status_components"
       _upsert_content_item_field_meta "name" "input" "half" 2 "Public component name." "" true false "cms_status_components"
       _upsert_content_item_field_meta "status" "select-dropdown" "half" 3 "Only published components appear publicly." "${status_options_json}" true false "cms_status_components"
@@ -10913,12 +10930,12 @@ data:
           _billing_saved_role_name="${role_name:-}"
           role_name="$_billing_reader_name"
           _upsert_policy_action_permission "$_billing_reader_id" "cms_billing_pages" "read" \
-            '{"status":{"_eq":"published"}}' null \
-            '["id","slug","name","status","description","image_id","image_alt","app_url","required_groups","plans"]'
+            '{"status":{"_eq":"published"},"release_channel":{"_eq":"preview"}}' null \
+            '["id","slug","name","status","description","image_id","image_alt","app_url","required_groups","plans","release_channel"]'
           _upsert_policy_action_permission "$_billing_reader_id" "cms_billing_settings" "read" \
             '{"id":{"_eq":"preview"}}' null '["id","billing_origin","stripe_portal_configuration_id"]'
           _upsert_policy_action_permission "$_billing_reader_id" "directus_files" "read" \
-            '{"billing_image_pages":{"_some":{"status":{"_eq":"published"}}}}' null '["id","modified_on"]'
+            '{"billing_image_pages":{"_some":{"status":{"_eq":"published"},"release_channel":{"_eq":"preview"}}}}' null '["id","modified_on"]'
           role_name="$_billing_saved_role_name"
 
           _psql_yb_retry "DO \$\$
