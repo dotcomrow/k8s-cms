@@ -10916,7 +10916,7 @@ data:
               ) OR EXISTS (
                 SELECT 1 FROM directus.directus_permissions
                 WHERE policy='${_billing_reader_id}'
-                  AND (action<>'read' OR collection NOT IN ('cms_billing_pages','cms_billing_settings','directus_files'))
+                  AND (action<>'read' OR collection NOT IN ('cms_billing_pages','cms_billing_settings','directus_files','platform_apps'))
               ) OR EXISTS (
                 SELECT 1 FROM directus.directus_permissions
                 WHERE policy='${_billing_reader_id}'
@@ -10936,6 +10936,8 @@ data:
             '{"id":{"_eq":"preview"}}' null '["id","billing_origin","stripe_portal_configuration_id"]'
           _upsert_policy_action_permission "$_billing_reader_id" "directus_files" "read" \
             '{"billing_image_pages":{"_some":{"status":{"_eq":"published"},"release_channel":{"_eq":"preview"}}}}' null '["id","modified_on"]'
+          _upsert_policy_action_permission "$_billing_reader_id" "platform_apps" "read" \
+            '{"site_key":{"_eq":"external"},"keycloak_realm":{"_eq":"external"},"status":{"_eq":"active"}}' null '["app_key","preview_url"]'
           role_name="$_billing_saved_role_name"
 
           _psql_yb_retry "DO \$\$
