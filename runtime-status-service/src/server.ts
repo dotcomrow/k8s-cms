@@ -6,6 +6,7 @@ import { Agent, Dispatcher, request as undiciRequest, setGlobalDispatcher } from
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import { createPublicStatusCache } from "./public-status-cache.js";
 
 const envSchema = z.object({
   PORT: z.string().default("8080"),
@@ -25,6 +26,7 @@ const envSchema = z.object({
   VAULT_ADDR: z.string().default("http://vault.vault.svc.cluster.local:8200"),
   VAULT_TOKEN_FILE: z.string().default("/vault-secrets/vault-token"),
   TOKEN_CACHE_SECONDS: z.string().default("300"),
+  PUBLIC_STATUS_CACHE_SECONDS: z.coerce.number().int().min(60).max(120).default(60),
   OPENAPI_SERVER_URL: z.string().default("http://runtime-status-service.directus.svc.cluster.local:8080"),
   DEFAULT_MANUAL_HIGH_IMPACT_ALLOWED: z.string().default("false")
 });
@@ -355,13 +357,19 @@ async function internalToken(): Promise<string> {
   return vaultValue(env.INTERNAL_TOKEN_VAULT_PATH, env.INTERNAL_TOKEN_VAULT_KEY);
 }
 
-async function directusJson<T>(path: string, init: { method?: Dispatcher.HttpMethod; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
+async function directusJson<T>(
+  path: string,
+  init: { method?: Dispatcher.HttpMethod; body?: unknown; timeoutMs?: number; cacheControl?: "no-store" } = {}
+): Promise<T> {
   const token = await directusToken();
   const { statusCode, payload, text } = await httpJson<unknown>(`${DIRECTUS_BASE_URL}${path}`, {
     method: init.method ?? "GET",
     body: init.body,
     timeoutMs: init.timeoutMs ?? REQUEST_TIMEOUT_MS,
-    headers: { authorization: `Bearer ${token}` }
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(init.cacheControl ? { "cache-control": init.cacheControl } : {})
+    }
   });
   if (statusCode >= 400) {
     throw new Error(`Directus ${init.method ?? "GET"} ${path} failed: ${statusCode} ${truncate(extractErrorMessage(payload, text), 500)}`);
@@ -402,14 +410,15 @@ async function getDefinition(definitionKey: string): Promise<CanaryDefinition | 
   return response.data?.[0] ?? null;
 }
 
-async function listRuns(definitionKey = "", limit = 100): Promise<CanaryRun[]> {
+async function listRuns(definitionKey = "", limit = 100, cacheControl?: "no-store"): Promise<CanaryRun[]> {
   const filter = definitionKey ? JSON.stringify({ definition_key: { _eq: definitionKey } }) : undefined;
   const response = await directusJson<DirectusListResponse<CanaryRun>>(
     `/items/runtime_canary_runs${queryString({
       limit: Math.max(1, Math.min(250, limit)),
       sort: "-started_at",
       filter
-    })}`
+    })}`,
+    { cacheControl }
   );
   return response.data ?? [];
 }
@@ -430,8 +439,8 @@ async function listRunSteps(runId: string): Promise<CanaryStep[]> {
   return response.data ?? [];
 }
 
-async function latestRunForDefinition(definitionKey: string): Promise<CanaryRun | null> {
-  const runs = await listRuns(definitionKey, 1);
+async function latestRunForDefinition(definitionKey: string, cacheControl?: "no-store"): Promise<CanaryRun | null> {
+  const runs = await listRuns(definitionKey, 1, cacheControl);
   return runs[0] ?? null;
 }
 
@@ -446,7 +455,8 @@ async function listStatusComponents(siteKey: string, releaseChannel: string): Pr
         site_key: { _eq: siteKey },
         release_channel: { _eq: releaseChannel }
       })
-    })}`
+    })}`,
+    { cacheControl: "no-store" }
   );
   return response.data ?? [];
 }
@@ -457,7 +467,8 @@ async function listStatusChecks(): Promise<StatusCheck[]> {
       limit: 500,
       sort: "sort,name",
       filter: JSON.stringify({ status: { _eq: "published" }, enabled: { _eq: true } })
-    })}`
+    })}`,
+    { cacheControl: "no-store" }
   );
   return response.data ?? [];
 }
@@ -525,7 +536,7 @@ async function resolvePublicCheck(check: StatusCheck): Promise<PublicCheckResult
       if (!definitionKey) {
         return { ...base, status: "unknown", message: base.message };
       }
-      const run = await latestRunForDefinition(definitionKey);
+      const run = await latestRunForDefinition(definitionKey, "no-store");
       return {
         ...base,
         status: publicStatusFromCanary(run, Math.max(60, check.freshness_seconds || 1800)),
@@ -657,6 +668,8 @@ async function buildPublicSummary(siteKey: string, releaseChannel: string): Prom
     components: resolved
   };
 }
+
+const getPublicSummary = createPublicStatusCache(buildPublicSummary, env.PUBLIC_STATUS_CACHE_SECONDS * 1000);
 
 function getStepConfigs(definition: CanaryDefinition): CanaryStepConfig[] {
   const config = asRecord(definition.config_json) ?? {};
@@ -1040,7 +1053,7 @@ async function handleAction(input: JsonRecord): Promise<unknown> {
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(siteKey) || !["preview", "prod"].includes(releaseChannel)) {
       throw Object.assign(new Error("A valid site_key and release_channel are required"), { status: 400 });
     }
-    return buildPublicSummary(siteKey, releaseChannel);
+    return getPublicSummary(siteKey, releaseChannel);
   }
 
   return buildSummary();
