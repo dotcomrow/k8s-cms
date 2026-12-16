@@ -5052,7 +5052,7 @@ data:
            RETURN OLD; \
          END IF; \
          IF NEW.status = 'revoked' THEN \
-           -- Compare the verified account against the current owner under the row lock. \
+           /* Compare the verified account against the current owner under the row lock. */ \
            IF OLD.status = 'superseded' OR NULLIF(BTRIM(OLD.user_email), '') IS NULL \
              OR LOWER(BTRIM(OLD.user_email)) IS DISTINCT FROM (NEW.metadata_json->>'account_removal_email') THEN \
              RAISE EXCEPTION 'Browser notification device is unavailable' USING ERRCODE = '42501'; \
