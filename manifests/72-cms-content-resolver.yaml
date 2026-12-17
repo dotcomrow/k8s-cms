@@ -13,7 +13,7 @@ data:
     openapi: 3.0.3
     info:
       title: CMS Content Resolver API
-      version: 1.7.1
+      version: 1.7.2
       description: Resolves CMS content item JSON, queues translation misses, and provides published CMS updates and scoped product catalog data for SSR rendering.
     servers:
       - url: http://cms-content-resolver.directus.svc.cluster.local:8080
@@ -53,6 +53,16 @@ data:
                 type: integer
                 minimum: 0
                 default: 0
+            - name: site_key
+              in: query
+              description: Server-supplied site scope for the public Updates preview cache.
+              schema:
+                type: string
+            - name: release_channel
+              in: query
+              description: Server-supplied release channel for the public Updates preview cache.
+              schema:
+                type: string
           responses:
             "200":
               description: Published CMS updates
@@ -436,6 +446,87 @@ data:
               type: string
             translated_by:
               type: string
+  updates_snapshot_cache.py: |
+    """A bounded snapshot cache for public CMS updates in the preview resolver."""
+
+    import asyncio
+    import json
+    import logging
+    import time
+    from collections import OrderedDict
+    from dataclasses import dataclass
+    from typing import Awaitable, Callable
+
+    logger = logging.getLogger("uvicorn.error")
+    Snapshot = dict
+    UpdateKey = tuple[str, str, str, str, str, int, int]
+    Loader = Callable[[], Awaitable[Snapshot]]
+
+
+    @dataclass
+    class CacheEntry:
+        value: Snapshot
+        fresh_until: float
+        stale_until: float
+        retry_at: float = 0
+
+
+    class UpdatesSnapshotCache:
+        def __init__(self, *, now=time.monotonic, max_entries=64, max_in_flight=16, max_bytes=512 * 1024):
+            self._now = now
+            self._max_entries = max_entries
+            self._max_in_flight = max_in_flight
+            self._max_bytes = max_bytes
+            self._entries: OrderedDict[UpdateKey, CacheEntry] = OrderedDict()
+            self._in_flight: dict[UpdateKey, asyncio.Task[Snapshot]] = {}
+
+        async def get(self, key: UpdateKey, load: Loader) -> Snapshot:
+            now = self._now()
+            entry = self._entries.get(key)
+            if entry is not None:
+                self._entries.move_to_end(key)
+                if now < entry.fresh_until:
+                    return entry.value
+
+            stale = entry if entry is not None and now < entry.stale_until else None
+            pending = self._in_flight.get(key)
+            if pending is None and len(self._in_flight) < self._max_in_flight and (stale is None or now >= stale.retry_at):
+                pending = asyncio.create_task(self._refresh(key, load))
+                pending.add_done_callback(self._report_failure)
+                self._in_flight[key] = pending
+
+            if stale is not None:
+                return stale.value
+            if pending is not None:
+                return await asyncio.shield(pending)
+            return await load()
+
+        async def _refresh(self, key: UpdateKey, load: Loader) -> Snapshot:
+            try:
+                value = await load()
+                if len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()) <= self._max_bytes:
+                    fresh_until = self._now() + 300
+                    self._entries[key] = CacheEntry(value, fresh_until, fresh_until + 60)
+                    self._entries.move_to_end(key)
+                    if len(self._entries) > self._max_entries:
+                        self._entries.popitem(last=False)
+                else:
+                    self._entries.pop(key, None)
+                return value
+            except Exception:
+                entry = self._entries.get(key)
+                if entry is not None:
+                    entry.retry_at = self._now() + 5
+                raise
+            finally:
+                self._in_flight.pop(key, None)
+
+        @staticmethod
+        def _report_failure(task: asyncio.Task) -> None:
+            if not task.cancelled():
+                failure = task.exception()
+                if failure is not None:
+                    logger.warning("CMS updates snapshot refresh failed: %s", type(failure).__name__)
   app.py: |
     import asyncio
     import json
@@ -453,7 +544,9 @@ data:
     from fastapi import FastAPI, Header, HTTPException, Request, Response
     from pydantic import BaseModel, Field, ValidationError, field_validator
 
-    APP_VERSION = "1.7.1"
+    from updates_snapshot_cache import UpdatesSnapshotCache
+
+    APP_VERSION = "1.7.2"
     DEFAULT_LANGUAGE = "en"
     LANGUAGE_PATTERN = re.compile(r"^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8}){0,8}$")
     MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
@@ -527,6 +620,8 @@ data:
     _translation_model_lock = threading.Lock()
     _producer: Optional[Producer] = None
     _producer_lock = threading.Lock()
+
+    _updates_snapshot_cache = UpdatesSnapshotCache()
 
     app = FastAPI(title="CMS Content Resolver API", version=APP_VERSION)
 
@@ -1982,11 +2077,14 @@ data:
       except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Directus updates service unavailable") from exc
 
-      payload = response.json()
-      raw_items = payload.get("data") if isinstance(payload, dict) else []
-      if not isinstance(raw_items, list):
-        raw_items = []
-      items = [normalize_cms_update(item) for item in raw_items if isinstance(item, dict)]
+      try:
+        payload = response.json()
+      except ValueError as exc:
+        raise HTTPException(status_code=502, detail="Invalid Directus updates response") from exc
+      raw_items = payload.get("data") if isinstance(payload, dict) else None
+      if not isinstance(raw_items, list) or any(not isinstance(item, dict) for item in raw_items):
+        raise HTTPException(status_code=502, detail="Invalid Directus updates response")
+      items = [normalize_cms_update(item) for item in raw_items]
       meta = payload.get("meta") if isinstance(payload, dict) else {}
       total = meta.get("filter_count") if isinstance(meta, dict) else None
       if not isinstance(total, int):
@@ -2010,6 +2108,8 @@ data:
       q: Optional[str] = None,
       limit: int = 20,
       offset: int = 0,
+      site_key: Optional[str] = None,
+      release_channel: Optional[str] = None,
     ) -> Dict[str, Any]:
       if category is not None and len(category) > 100:
         raise HTTPException(status_code=422, detail="category must be at most 100 characters")
@@ -2025,7 +2125,16 @@ data:
       # generated GraphQL action is a POST, but carries this header through its
       # upstream request as an additional defense against stale content.
       response.headers["Cache-Control"] = "no-store"
-      return await fetch_cms_updates(category, tag, q, limit, offset)
+      if site_key != "external" or release_channel != "preview":
+        return await fetch_cms_updates(category, tag, q, limit, offset)
+
+      # The feed is public and language-independent. The key contains all inputs
+      # to its data query and excludes browser or user credentials.
+      category = (category or "").strip()
+      tag = (tag or "").strip()
+      q = (q or "").strip()
+      key = (site_key, release_channel, category, tag, q, limit, offset)
+      return await _updates_snapshot_cache.get(key, lambda: fetch_cms_updates(category, tag, q, limit, offset))
 
     def escape_cms_product_text(value: Any, maximum_length: int) -> str:
       text = str(value or "").strip()[:maximum_length]

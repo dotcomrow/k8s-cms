@@ -1,0 +1,137 @@
+"""Exercise the Updates route from the resolver's deployed ConfigMap source."""
+
+import asyncio
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import yaml
+from fastapi import HTTPException
+
+
+def load_resolver():
+    manifest = Path(__file__).resolve().parents[1] / "manifests/72-cms-content-resolver.yaml"
+    with manifest.open() as source:
+        config = next(yaml.safe_load_all(source))["data"]
+    for module_name in ("updates_snapshot_cache", "updates_resolver_under_test"):
+        filename = "app.py" if module_name == "updates_resolver_under_test" else module_name + ".py"
+        module = types.ModuleType(module_name)
+        sys.modules[module_name] = module
+        exec(compile(config[filename], filename, "exec"), module.__dict__)
+    return module
+
+
+resolver = load_resolver()
+fetch_from_directus = resolver.fetch_cms_updates
+preview = {"site_key": "external", "release_channel": "preview"}
+
+
+def snapshot(title):
+    return {"ok": True, "items": [{"title": title}], "pagination": {"count": 1, "total": 1, "limit": 5, "offset": 0}}
+
+
+class UpdatesSnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.time = 0
+        self.cache = resolver.UpdatesSnapshotCache(now=lambda: self.time, max_entries=2)
+        self.load = AsyncMock(return_value=snapshot("Original"))
+        cache_patch = patch.object(resolver, "_updates_snapshot_cache", self.cache)
+        load_patch = patch.object(resolver, "fetch_cms_updates", self.load)
+        cache_patch.start()
+        load_patch.start()
+        self.addCleanup(cache_patch.stop)
+        self.addCleanup(load_patch.stop)
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=resolver.app), base_url="http://resolver.test")
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def updates(self, **query):
+        response = await self.client.get("/updates", params={"limit": 5, **query})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        return response.json()
+
+    async def test_same_public_query_shares_one_origin_request(self):
+        responses = await asyncio.gather(*(self.updates(**preview, q="  article  ") for _ in range(4)))
+        self.assertEqual(responses, [snapshot("Original")] * 4)
+        self.assertEqual(await self.updates(**preview, q="article"), snapshot("Original"))
+        self.load.assert_awaited_once_with("", "", "article", 5, 0)
+
+    async def test_refreshes_after_five_minutes_and_preserves_complete_snapshot_while_loading(self):
+        original = await self.updates(**preview)
+        self.time = 299
+        self.assertEqual(await self.updates(**preview), original)
+
+        ready = asyncio.Event()
+        started = asyncio.Event()
+
+        async def refresh(*args):
+            started.set()
+            await ready.wait()
+            return snapshot("Newly published")
+
+        self.load.side_effect = refresh
+        self.time = 300
+        self.assertEqual(await self.updates(**preview), original)
+        await started.wait()
+        self.assertEqual(await self.updates(**preview), original)
+        self.assertEqual(self.load.await_count, 2)
+        ready.set()
+        await asyncio.sleep(0)
+        self.assertEqual(await self.updates(**preview), snapshot("Newly published"))
+
+    async def test_keeps_previous_success_temporarily_and_never_caches_a_failed_fetch(self):
+        original = await self.updates(**preview)
+        self.load.side_effect = HTTPException(503, "upstream unavailable")
+        self.time = 300
+        self.assertEqual(await self.updates(**preview), original)
+        await asyncio.sleep(0)
+        self.time = 302
+        self.assertEqual(await self.updates(**preview), original)
+        self.assertEqual(self.load.await_count, 2)
+        self.time = 360
+        failed = await self.client.get("/updates", params={**preview, "limit": 5})
+        self.assertEqual(failed.status_code, 503)
+        self.load.side_effect = None
+        self.load.return_value = snapshot("Recovered")
+        self.assertEqual(await self.updates(**preview), snapshot("Recovered"))
+
+    async def test_filters_and_pages_do_not_share_values_and_capacity_is_bounded(self):
+        await self.updates(**preview, q="article", offset=0)
+        self.load.return_value = snapshot("Different page")
+        self.assertEqual(await self.updates(**preview, q="article", offset=5), snapshot("Different page"))
+        self.load.return_value = snapshot("Different filter")
+        self.assertEqual(await self.updates(**preview, category="launch"), snapshot("Different filter"))
+        self.load.return_value = snapshot("Fetched again")
+        self.assertEqual(await self.updates(**preview, q="article", offset=0), snapshot("Fetched again"))
+        self.assertEqual(self.load.await_count, 4)
+
+    async def test_legacy_production_and_internal_callers_fetch_fresh(self):
+        await self.updates(**preview)
+        self.load.return_value = snapshot("Fresh")
+        self.assertEqual(await self.updates(site_key="external", release_channel="prod"), snapshot("Fresh"))
+        self.assertEqual(await self.updates(site_key="internal", release_channel="preview"), snapshot("Fresh"))
+        self.assertEqual(await self.updates(), snapshot("Fresh"))
+        self.assertEqual(await self.updates(**preview), snapshot("Original"))
+        self.assertEqual(self.load.await_count, 4)
+
+    async def test_rejects_malformed_success_without_losing_legitimate_empty_results(self):
+        upstream = AsyncMock()
+        upstream.__aenter__.return_value = upstream
+        upstream.get.side_effect = [
+            httpx.Response(200, request=httpx.Request("GET", "http://directus.test/items/cms_updates"), json={}),
+            httpx.Response(200, request=httpx.Request("GET", "http://directus.test/items/cms_updates"),
+                           json={"data": [], "meta": {"filter_count": 0}}),
+        ]
+        with patch.object(resolver.httpx, "AsyncClient", return_value=upstream), \
+             patch.object(resolver, "directus_token", AsyncMock(return_value="fixture")):
+            with self.assertRaises(HTTPException) as failed:
+                await fetch_from_directus(None, None, None, 5, 0)
+            self.assertEqual(failed.exception.status_code, 502)
+            valid_empty = await fetch_from_directus(None, None, None, 5, 0)
+        self.assertEqual(valid_empty, {
+            "ok": True, "items": [],
+            "pagination": {"limit": 5, "offset": 0, "count": 0, "total": 0},
+        })
