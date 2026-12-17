@@ -7,7 +7,7 @@ test("reuses cached results per site and channel until expiration", async () => 
   let generation = 0;
   const summary = createPublicStatusCache(async (site, channel) => ({
     site, channel, generation: ++generation
-  }), 60_000, () => time);
+  }), 60_000, 0, () => time);
 
   const preview = await summary("external", "preview");
   assert.notDeepEqual(await summary("external", "prod"), preview);
@@ -27,7 +27,7 @@ test("shares an in-flight check and starts the TTL after the check finishes", as
   const summary = createPublicStatusCache(() => {
     loadCount++;
     return pending;
-  }, 60_000, () => time);
+  }, 60_000, 0, () => time);
 
   const firstRequest = summary("external", "preview");
   time = 10_000;
@@ -49,4 +49,49 @@ test("retries a failed refresh on the next request", async () => {
   await assert.rejects(summary("external", "preview"), /Directus unavailable/);
   assert.equal(await summary("external", "preview"), "operational");
   assert.equal(loadCount, 2);
+});
+
+test("serves the previous completed snapshot while one refresh runs, then publishes its real outage result", async () => {
+  let time = 0;
+  let calls = 0;
+  let finishRefresh;
+  const next = new Promise(resolve => { finishRefresh = resolve; });
+  const summary = createPublicStatusCache(async () => ++calls === 1 ? "operational" : next, 60_000, 20_000, () => time);
+
+  assert.equal(await summary("external", "preview"), "operational");
+  time = 60_000;
+  assert.equal(await summary("external", "preview"), "operational");
+  assert.equal(await summary("external", "preview"), "operational");
+  assert.equal(calls, 2);
+
+  time = 80_000;
+  const waiting = summary("external", "preview");
+  assert.equal(summary("external", "preview"), waiting);
+  finishRefresh("outage");
+  assert.equal(await waiting, "outage");
+  assert.equal(await summary("external", "preview"), "outage");
+});
+
+test("backs off a failed background refresh and stops serving stale data at the age limit", async () => {
+  let time = 0;
+  let calls = 0;
+  const summary = createPublicStatusCache(async () => {
+    if (++calls === 1) return "operational";
+    throw new Error("Directus unavailable");
+  }, 60_000, 20_000, () => time);
+
+  assert.equal(await summary("external", "preview"), "operational");
+  time = 60_000;
+  assert.equal(await summary("external", "preview"), "operational");
+  await new Promise(resolve => setImmediate(resolve));
+  time = 61_000;
+  assert.equal(await summary("external", "preview"), "operational");
+  assert.equal(calls, 2);
+  time = 66_000;
+  assert.equal(await summary("external", "preview"), "operational");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 3);
+  time = 80_000;
+  await assert.rejects(summary("external", "preview"), /Directus unavailable/);
+  assert.equal(calls, 4);
 });
