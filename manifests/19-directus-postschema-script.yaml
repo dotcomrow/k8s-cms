@@ -635,6 +635,7 @@ data:
            ('runtime_canary_definitions'), \
            ('runtime_canary_runs'), \
            ('runtime_canary_run_steps'), \
+           ('cms_ssr_cache_policies'), \
            ('cms_status_components'), \
            ('cms_status_checks'), \
            ('cms_template_functions'), \
@@ -736,6 +737,7 @@ data:
              ('runtime_canary_run_steps','run_id'), \
              ('runtime_canary_run_steps','step_key'), \
              ('runtime_canary_run_steps','status'), \
+             ('cms_ssr_cache_policies','ttl_seconds'), \
              ('cms_status_components','component_key'), \
              ('cms_status_components','aggregation_mode'), \
              ('cms_status_components','site_key'), \
@@ -3517,6 +3519,23 @@ data:
       exit 1
     fi
 
+    # Records are authored in Directus. The resolver independently restricts
+    # which public functions can use these policies.
+    if ! _psql_yb_retry "SET search_path TO directus, public; \
+      CREATE TABLE IF NOT EXISTS cms_ssr_cache_policies ( \
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), \
+        name TEXT NOT NULL, \
+        source_key TEXT NOT NULL CHECK (source_key ~ '^[a-z][a-z0-9_]{0,62}$'), \
+        site_key TEXT NOT NULL CHECK (site_key ~ '^[a-z][a-z0-9_-]{0,62}$'), \
+        release_channel TEXT NOT NULL DEFAULT 'preview' CHECK (release_channel IN ('preview','prod')), \
+        page_path TEXT NOT NULL CHECK (length(page_path) <= 200 AND page_path ~ '^/(([A-Za-z0-9._~%-]+/)*([A-Za-z0-9._~%-]+|[*]))?$'), \
+        ttl_seconds INTEGER NOT NULL DEFAULT 0 CHECK (ttl_seconds BETWEEN 0 AND 3600), \
+        UNIQUE (source_key, site_key, release_channel, page_path) \
+      );" "ensure public SSR data cache policies" 24; then
+      echo "❌ Could not reconcile public SSR data cache policies."
+      exit 1
+    fi
+
     # Public status components are presentation-safe records. Checks keep their
     # source details server-side and are resolved only by runtime-status-service.
     echo "🧱 Ensuring configurable public status registry exists..."
@@ -3879,6 +3898,7 @@ data:
         exit 1
       fi
 
+      _upsert_collection_meta "cms_ssr_cache_policies" "schedule" "Server-side data cache policies for approved public SSR sources." "{{name}} | {{release_channel}}"
       _upsert_collection_meta "cms_status_components" "monitor_heart" "Public-facing status components. Add, group, order, aggregate, or place a component in maintenance without changing application code." "{{name}} | {{release_channel}}"
       _upsert_collection_meta "cms_status_checks" "health_and_safety" "Server-side health sources for public components. Source configuration is never included in the public status payload." "{{name}} | {{source_type}}"
       _upsert_collection_meta "platform_organizations" "corporate_fare" "Platform organizations used by the internal Organization Management page." "{{name}}"
@@ -9847,6 +9867,12 @@ data:
       _upsert_content_item_field_meta "name" "input" "half" 2 "Public component name." "" true false "cms_status_components"
       _upsert_content_item_field_meta "status" "select-dropdown" "half" 3 "Only published components appear publicly." "${status_options_json}" true false "cms_status_components"
       _upsert_content_item_field_meta "enabled" "boolean" "half" 4 "Temporarily exclude this component from public status without deleting it." "" true false "cms_status_components"
+      _upsert_content_item_field_meta "name" "input" "full" 1 "Name this cache policy for editors." "" true false "cms_ssr_cache_policies"
+      _upsert_content_item_field_meta "source_key" "select-dropdown" "half" 2 "Public SSR data source." "$(jq -nc '{choices:[{text:"Updates",value:"cms_updates"}]}')" true false "cms_ssr_cache_policies"
+      _upsert_content_item_field_meta "site_key" "select-dropdown" "half" 3 "Site that uses this policy." "${site_key_options_json}" true false "cms_ssr_cache_policies"
+      _upsert_content_item_field_meta "release_channel" "select-dropdown" "half" 4 "Environment this policy applies to." "${release_channel_options_json}" true false "cms_ssr_cache_policies"
+      _upsert_content_item_field_meta "page_path" "input" "half" 5 "Exact path, such as /updates, or a path ending in /* for descendants. Exact paths have priority." "" true false "cms_ssr_cache_policies"
+      _upsert_content_item_field_meta "ttl_seconds" "input" "half" 6 "Seconds to keep successful public data fresh. Set to 0 for live reads." "$(jq -nc '{min:0,max:3600,step:1}')" true false "cms_ssr_cache_policies"
       _upsert_content_item_field_meta "description" "input-multiline" "full" 5 "Public description. Do not include internal topology." "" false false "cms_status_components"
       _upsert_content_item_field_meta "group_key" "input" "half" 6 "Stable grouping key such as platform or communications." "" false false "cms_status_components"
       _upsert_content_item_field_meta "group_label" "input" "half" 7 "Public heading for this group." "" false false "cms_status_components"
@@ -9977,6 +10003,7 @@ data:
       _upsert_hidden_internal_field_meta_dynamic "cms_products" "id" 90
       _upsert_hidden_internal_field_meta_dynamic "cms_products" "date_created" 91
       _upsert_hidden_internal_field_meta_dynamic "cms_products" "date_updated" 92
+      _upsert_hidden_internal_field_meta_dynamic "cms_ssr_cache_policies" "id" 90
       _upsert_hidden_internal_field_meta_dynamic "cms_status_components" "id" 90
       _upsert_hidden_internal_field_meta_dynamic "cms_status_components" "date_created" 91
       _upsert_hidden_internal_field_meta_dynamic "cms_status_components" "date_updated" 92
