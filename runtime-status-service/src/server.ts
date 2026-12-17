@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { createPublicStatusCache } from "./public-status-cache.js";
 import { probePublicHttp, publicProbeErrorCode } from "./public-status-probe.js";
+import { kubernetesReadinessCredentials } from "./kubernetes-readiness.js";
 
 const envSchema = z.object({
   PORT: z.string().default("8080"),
@@ -279,6 +280,7 @@ async function httpJson<T>(
     headers?: Record<string, string>;
     body?: unknown;
     timeoutMs?: number;
+    dispatcher?: Dispatcher;
   } = {}
 ): Promise<{ statusCode: number; payload: T; text: string }> {
   const controller = new AbortController();
@@ -293,6 +295,8 @@ async function httpJson<T>(
         ...(init.headers ?? {})
       },
       body,
+      dispatcher: init.dispatcher,
+      maxRedirections: 0,
       signal: controller.signal
     });
     const text = await response.body.text();
@@ -551,8 +555,18 @@ async function resolvePublicCheck(check: StatusCheck): Promise<PublicCheckResult
         return { ...base, status: "unknown", message: base.message };
       }
       const headers = stringRecord(config.headers);
+      const method = httpMethod(config.method);
+      const body = Object.hasOwn(config, "body") ? config.body : undefined;
       const auth = asString(config.auth, "none");
-      if (auth === "directus") {
+      let dispatcher: Dispatcher | undefined;
+      if (auth === "kubernetes_readiness") {
+        if (check.source_type !== "http") {
+          throw new Error("Invalid Kubernetes readiness probe configuration");
+        }
+        const credentials = await kubernetesReadinessCredentials(url, method, headers, body);
+        headers.authorization = credentials.authorization;
+        dispatcher = credentials.dispatcher;
+      } else if (auth === "directus") {
         headers.authorization = `Bearer ${await directusToken()}`;
       } else if (auth === "internal") {
         const token = await internalToken();
@@ -564,10 +578,8 @@ async function resolvePublicCheck(check: StatusCheck): Promise<PublicCheckResult
       const expectedStatuses = asArray(config.expect_status)
         .map((entry) => Math.trunc(asNumber(entry, 0)))
         .filter((entry) => entry >= 100 && entry <= 599);
-      const method = httpMethod(config.method);
-      const body = Object.hasOwn(config, "body") ? config.body : undefined;
       const result = await probePublicHttp(method, clampTimeout(check.timeout_ms, REQUEST_TIMEOUT_MS), (timeoutMs) =>
-        httpJson<unknown>(url, { method, headers, body, timeoutMs })
+        httpJson<unknown>(url, { method, headers, body, timeoutMs, dispatcher })
       );
       if (!(expectedStatuses.length ? expectedStatuses : [200]).includes(result.statusCode)) {
         return { ...base, status: "outage", message: base.message };
