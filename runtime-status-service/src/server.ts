@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { createPublicStatusCache } from "./public-status-cache.js";
+import { probePublicHttp, publicProbeErrorCode } from "./public-status-probe.js";
 
 const envSchema = z.object({
   PORT: z.string().default("8080"),
@@ -563,12 +564,11 @@ async function resolvePublicCheck(check: StatusCheck): Promise<PublicCheckResult
       const expectedStatuses = asArray(config.expect_status)
         .map((entry) => Math.trunc(asNumber(entry, 0)))
         .filter((entry) => entry >= 100 && entry <= 599);
-      const result = await httpJson<unknown>(url, {
-        method: httpMethod(config.method),
-        headers,
-        body: Object.hasOwn(config, "body") ? config.body : undefined,
-        timeoutMs: clampTimeout(check.timeout_ms, REQUEST_TIMEOUT_MS)
-      });
+      const method = httpMethod(config.method);
+      const body = Object.hasOwn(config, "body") ? config.body : undefined;
+      const result = await probePublicHttp(method, clampTimeout(check.timeout_ms, REQUEST_TIMEOUT_MS), (timeoutMs) =>
+        httpJson<unknown>(url, { method, headers, body, timeoutMs })
+      );
       if (!(expectedStatuses.length ? expectedStatuses : [200]).includes(result.statusCode)) {
         return { ...base, status: "outage", message: base.message };
       }
@@ -580,7 +580,13 @@ async function resolvePublicCheck(check: StatusCheck): Promise<PublicCheckResult
       }
       return { ...base, status: "operational", message: base.message };
     }
-  } catch {
+  } catch (error) {
+    console.warn("public_status_check_failed", {
+      check: check.check_key,
+      sourceType: check.source_type,
+      reason: publicProbeErrorCode(error),
+      required: base.required
+    });
     return { ...base, status: "unknown", message: base.message };
   }
   return { ...base, status: "unknown", message: base.message };
@@ -669,7 +675,9 @@ async function buildPublicSummary(siteKey: string, releaseChannel: string): Prom
   };
 }
 
-const getPublicSummary = createPublicStatusCache(buildPublicSummary, env.PUBLIC_STATUS_CACHE_SECONDS * 1000);
+const publicStatusTtlMs = env.PUBLIC_STATUS_CACHE_SECONDS * 1000;
+const publicStatusStaleGraceMs = Math.min(20_000, 120_000 - publicStatusTtlMs);
+const getPublicSummary = createPublicStatusCache(buildPublicSummary, publicStatusTtlMs, publicStatusStaleGraceMs);
 
 function getStepConfigs(definition: CanaryDefinition): CanaryStepConfig[] {
   const config = asRecord(definition.config_json) ?? {};
