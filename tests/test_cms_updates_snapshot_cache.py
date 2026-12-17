@@ -38,12 +38,16 @@ class UpdatesSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.time = 0
         self.cache = resolver.UpdatesSnapshotCache(now=lambda: self.time, max_entries=2)
         self.load = AsyncMock(return_value=snapshot("Original"))
-        cache_patch = patch.object(resolver, "_updates_snapshot_cache", self.cache)
-        load_patch = patch.object(resolver, "fetch_cms_updates", self.load)
-        cache_patch.start()
-        load_patch.start()
-        self.addCleanup(cache_patch.stop)
-        self.addCleanup(load_patch.stop)
+        self.policy_source = AsyncMock(return_value={"/updates": 300, "/": 300, "/updates/*": 300})
+        patches = (
+            patch.object(resolver, "_updates_snapshot_cache", self.cache),
+            patch.object(resolver, "fetch_cms_updates", self.load),
+            patch.object(resolver, "_updates_cache_policies", resolver.UpdatesCachePolicies(now=lambda: self.time)),
+            patch.object(resolver, "fetch_updates_cache_policies", self.policy_source),
+        )
+        for scoped_patch in patches:
+            scoped_patch.start()
+            self.addCleanup(scoped_patch.stop)
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=resolver.app), base_url="http://resolver.test")
         self.addAsyncCleanup(self.client.aclose)
 
@@ -58,6 +62,55 @@ class UpdatesSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(responses, [snapshot("Original")] * 4)
         self.assertEqual(await self.updates(**preview, q="article"), snapshot("Original"))
         self.load.assert_awaited_once_with("", "", "article", 5, 0)
+
+    async def test_uses_exact_wildcard_and_filter_policies(self):
+        self.policy_source.return_value = {"/updates": 60, "/": 60, "/updates/*": 300, "/updates/live": 0}
+        original = await self.updates(**preview)
+        self.load.return_value = snapshot("Changed")
+        self.assertEqual(await self.updates(**preview, cache_path="/"), original)
+        self.assertEqual(await self.updates(**preview, cache_path="/updates"), original)
+        self.load.assert_awaited_once()
+        article = await self.updates(**preview, cache_path="/updates/article")
+        self.assertEqual(article, snapshot("Changed"))
+
+        self.load.return_value = snapshot("Live")
+        self.time = 59
+        self.assertEqual(await self.updates(**preview, cache_path="/updates"), original)
+        self.assertEqual(await self.updates(**preview, cache_path="/updates/live"), snapshot("Live"))
+        self.assertEqual(await self.updates(**preview, cache_path="/about"), snapshot("Live"))
+        self.assertEqual(await self.updates(**preview, cache_path="/updates?private=1"), snapshot("Live"))
+        self.assertEqual(await self.updates(**preview, cache_path="/updates/article"), article)
+        self.time = 60
+        self.assertEqual(await self.updates(**preview, cache_path="/updates"), original)
+        await asyncio.sleep(0)
+        self.assertEqual(await self.updates(**preview, cache_path="/updates"), snapshot("Live"))
+
+    async def test_policy_edits_bypass_old_snapshots_and_disabled_pages_fetch_live(self):
+        original = await self.updates(**preview)
+        self.policy_source.return_value = {"/updates": 0}
+        self.load.return_value = snapshot("Fresh")
+        self.time = 29
+        self.assertEqual(await self.updates(**preview), original)
+        self.policy_source.assert_awaited_once()
+        self.time = 30
+        self.assertEqual(await self.updates(**preview), snapshot("Fresh"))
+        self.load.return_value = snapshot("Fresh again")
+        self.assertEqual(await self.updates(**preview), snapshot("Fresh again"))
+        self.policy_source.return_value = {"/updates": 300}
+        self.time = 60
+        self.assertEqual(await self.updates(**preview), snapshot("Fresh again"))
+        self.assertEqual(self.policy_source.await_count, 3)
+
+    async def test_unavailable_policy_falls_back_to_live_and_rate_limits_retries(self):
+        self.policy_source.side_effect = RuntimeError("Directus unavailable")
+        self.assertEqual(await self.updates(**preview), snapshot("Original"))
+        self.load.return_value = snapshot("Fresh")
+        self.assertEqual(await self.updates(**preview), snapshot("Fresh"))
+        self.policy_source.assert_awaited_once()
+        self.policy_source.side_effect = None
+        self.time = 5
+        self.assertEqual(await self.updates(**preview), snapshot("Fresh"))
+        self.assertEqual(self.policy_source.await_count, 2)
 
     async def test_refreshes_after_five_minutes_and_preserves_complete_snapshot_while_loading(self):
         original = await self.updates(**preview)

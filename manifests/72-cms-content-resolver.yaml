@@ -13,7 +13,7 @@ data:
     openapi: 3.0.3
     info:
       title: CMS Content Resolver API
-      version: 1.7.2
+      version: 1.7.3
       description: Resolves CMS content item JSON, queues translation misses, and provides published CMS updates and scoped product catalog data for SSR rendering.
     servers:
       - url: http://cms-content-resolver.directus.svc.cluster.local:8080
@@ -63,6 +63,12 @@ data:
               description: Server-supplied release channel for the public Updates preview cache.
               schema:
                 type: string
+            - name: cache_path
+              in: query
+              description: Server-supplied page path used to select the public Updates cache policy. Defaults to /updates for the site filter endpoint.
+              schema:
+                type: string
+                maxLength: 200
           responses:
             "200":
               description: Published CMS updates
@@ -452,6 +458,7 @@ data:
     import asyncio
     import json
     import logging
+    import re
     import time
     from collections import OrderedDict
     from dataclasses import dataclass
@@ -459,7 +466,47 @@ data:
 
     logger = logging.getLogger("uvicorn.error")
     Snapshot = dict
-    UpdateKey = tuple[str, str, str, str, str, int, int]
+    UpdateKey = tuple[int, int, str, str, str, int, int]
+    PATH_PATTERN = re.compile(r"/(?:[A-Za-z0-9._~%-]+/)*[A-Za-z0-9._~%-]*")
+    MAX_TTL_SECONDS = 3600
+
+    def policy_ttl(policies: dict[str, int], path: str) -> int:
+        if len(path) > 200 or not PATH_PATTERN.fullmatch(path):
+            return 0
+        path = path.rstrip("/") or "/"
+        if path in policies:
+            return policies[path]
+        matches = (
+            pattern for pattern in policies
+            if pattern.endswith("/*") and path.startswith(pattern[:-1]) and path != pattern[:-1]
+        )
+        return policies.get(max(matches, key=len, default=""), 0)
+
+
+    class UpdatesCachePolicies:
+        def __init__(self, *, now=time.monotonic):
+            self._now = now
+            self._lock = asyncio.Lock()
+            self._next_refresh = 0
+            self._policies: dict[str, int] = {}
+            self._revision = 0
+
+        async def get(self, load: Callable[[], Awaitable[dict[str, int]]]) -> tuple[dict[str, int], int]:
+            if self._now() >= self._next_refresh:
+                async with self._lock:
+                    if self._now() >= self._next_refresh:
+                        try:
+                            policies = await load()
+                            refresh_after = 30
+                        except Exception as failure:
+                            logger.warning("CMS Updates cache policy refresh failed: %s", type(failure).__name__)
+                            policies = {}
+                            refresh_after = 5
+                        if policies != self._policies:
+                            self._policies = policies
+                            self._revision += 1
+                        self._next_refresh = self._now() + refresh_after
+            return self._policies, self._revision
     Loader = Callable[[], Awaitable[Snapshot]]
 
 
@@ -480,7 +527,7 @@ data:
             self._entries: OrderedDict[UpdateKey, CacheEntry] = OrderedDict()
             self._in_flight: dict[UpdateKey, asyncio.Task[Snapshot]] = {}
 
-        async def get(self, key: UpdateKey, load: Loader) -> Snapshot:
+        async def get(self, key: UpdateKey, ttl_seconds: int, load: Loader) -> Snapshot:
             now = self._now()
             entry = self._entries.get(key)
             if entry is not None:
@@ -491,7 +538,7 @@ data:
             stale = entry if entry is not None and now < entry.stale_until else None
             pending = self._in_flight.get(key)
             if pending is None and len(self._in_flight) < self._max_in_flight and (stale is None or now >= stale.retry_at):
-                pending = asyncio.create_task(self._refresh(key, load))
+                pending = asyncio.create_task(self._refresh(key, ttl_seconds, load))
                 pending.add_done_callback(self._report_failure)
                 self._in_flight[key] = pending
 
@@ -501,11 +548,11 @@ data:
                 return await asyncio.shield(pending)
             return await load()
 
-        async def _refresh(self, key: UpdateKey, load: Loader) -> Snapshot:
+        async def _refresh(self, key: UpdateKey, ttl_seconds: int, load: Loader) -> Snapshot:
             try:
                 value = await load()
                 if len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()) <= self._max_bytes:
-                    fresh_until = self._now() + 300
+                    fresh_until = self._now() + ttl_seconds
                     self._entries[key] = CacheEntry(value, fresh_until, fresh_until + 60)
                     self._entries.move_to_end(key)
                     if len(self._entries) > self._max_entries:
@@ -544,9 +591,9 @@ data:
     from fastapi import FastAPI, Header, HTTPException, Request, Response
     from pydantic import BaseModel, Field, ValidationError, field_validator
 
-    from updates_snapshot_cache import UpdatesSnapshotCache
+    from updates_snapshot_cache import MAX_TTL_SECONDS, UpdatesCachePolicies, UpdatesSnapshotCache, policy_ttl
 
-    APP_VERSION = "1.7.2"
+    APP_VERSION = "1.7.3"
     DEFAULT_LANGUAGE = "en"
     LANGUAGE_PATTERN = re.compile(r"^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8}){0,8}$")
     MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
@@ -622,6 +669,7 @@ data:
     _producer_lock = threading.Lock()
 
     _updates_snapshot_cache = UpdatesSnapshotCache()
+    _updates_cache_policies = UpdatesCachePolicies()
 
     app = FastAPI(title="CMS Content Resolver API", version=APP_VERSION)
 
@@ -2100,6 +2148,35 @@ data:
         },
       }
 
+    async def fetch_updates_cache_policies() -> dict[str, int]:
+      headers = await directus_headers()
+      if "Authorization" not in headers:
+        raise HTTPException(status_code=503, detail="Directus token unavailable")
+      headers["Cache-Control"] = "no-store"
+      params = {
+        "fields": "page_path,ttl_seconds",
+        "filter[source_key][_eq]": "cms_updates",
+        "filter[site_key][_eq]": "external",
+        "filter[release_channel][_eq]": "preview",
+        "limit": 100,
+      }
+      async with httpx.AsyncClient(timeout=2) as client:
+        response = await client.get(f"{DIRECTUS_BASE_URL}/items/cms_ssr_cache_policies", headers=headers, params=params)
+        response.raise_for_status()
+      payload = response.json()
+      rows = payload.get("data") if isinstance(payload, dict) else None
+      if not isinstance(rows, list):
+        raise ValueError("Invalid Updates cache policy response")
+      policies = {}
+      for row in rows:
+        if not isinstance(row, dict):
+          raise ValueError("Invalid Updates cache policy")
+        path, ttl = row.get("page_path"), row.get("ttl_seconds")
+        if not isinstance(path, str) or type(ttl) is not int or not 0 <= ttl <= MAX_TTL_SECONDS:
+          raise ValueError("Invalid Updates cache policy")
+        policies[path] = ttl
+      return policies
+
     @app.get("/updates")
     async def list_cms_updates(
       response: Response,
@@ -2110,6 +2187,7 @@ data:
       offset: int = 0,
       site_key: Optional[str] = None,
       release_channel: Optional[str] = None,
+      cache_path: Optional[str] = None,
     ) -> Dict[str, Any]:
       if category is not None and len(category) > 100:
         raise HTTPException(status_code=422, detail="category must be at most 100 characters")
@@ -2128,13 +2206,18 @@ data:
       if site_key != "external" or release_channel != "preview":
         return await fetch_cms_updates(category, tag, q, limit, offset)
 
-      # The feed is public and language-independent. The key contains all inputs
-      # to its data query and excludes browser or user credentials.
+      policies, revision = await _updates_cache_policies.get(fetch_updates_cache_policies)
+      ttl = policy_ttl(policies, "/updates" if cache_path is None else cache_path)
+      if ttl == 0:
+        return await fetch_cms_updates(category, tag, q, limit, offset)
+
+      # Pages with the same freshness policy can share identical public data.
+      # A policy edit changes the revision before any new entries are served.
       category = (category or "").strip()
       tag = (tag or "").strip()
       q = (q or "").strip()
-      key = (site_key, release_channel, category, tag, q, limit, offset)
-      return await _updates_snapshot_cache.get(key, lambda: fetch_cms_updates(category, tag, q, limit, offset))
+      key = (revision, ttl, category, tag, q, limit, offset)
+      return await _updates_snapshot_cache.get(key, ttl, lambda: fetch_cms_updates(category, tag, q, limit, offset))
 
     def escape_cms_product_text(value: Any, maximum_length: int) -> str:
       text = str(value or "").strip()[:maximum_length]
