@@ -129,3 +129,20 @@ Fix pattern:
 - [ ] Reconcile behavior considered (checksum inputs and/or version bump).
 - [ ] Dry-run validation commands executed.
 - [ ] Verification steps documented in PR notes.
+
+## Apple sign-in association for new apps
+
+The new app form can opt into iOS sign-in preparation. In Directus, set the
+organization's `settings_json.nativeStore.ios.teamId` and `bundleIdPrefix`.
+Set `enabled` to `true` there to prepare iOS sign-in by default. An individual
+app can override these settings in `config_json.nativeStore.ios`, including a
+`bundleId` and `previewBundleId` if it already has store identities.
+
+App creation writes one published Apple association per hostname in
+`cms_content_items`. Production uses the `prod` channel and preview uses
+`preview`. The default bundle IDs append the app key to the configured prefix
+and add `.preview` for the preview bundle. The shell serves the records at
+`/.well-known/apple-app-site-association`. Existing associations stay
+editable in Directus, and the app-create hook preserves records already
+configured for a hostname. The Apple bundle itself is prepared separately
+by the store workflow.

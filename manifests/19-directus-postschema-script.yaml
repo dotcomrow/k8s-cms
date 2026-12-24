@@ -4933,6 +4933,71 @@ data:
        CREATE UNIQUE INDEX IF NOT EXISTS cms_content_items_global_key_unique ON cms_content_items (release_channel, content_key) WHERE content_key IS NOT NULL AND BTRIM(content_key) <> '' AND (site_key IS NULL OR BTRIM(site_key) = ''); \
        CREATE UNIQUE INDEX IF NOT EXISTS cms_content_items_site_key_unique ON cms_content_items (site_key, release_channel, content_key) WHERE content_key IS NOT NULL AND BTRIM(content_key) <> '' AND site_key IS NOT NULL AND BTRIM(site_key) <> ''; \
        CREATE INDEX IF NOT EXISTS cms_content_items_template_key_idx ON cms_content_items (release_channel, content_template_key) WHERE content_template_key IS NOT NULL AND BTRIM(content_template_key) <> ''; \
+       CREATE OR REPLACE FUNCTION directus.platform_apps_create_apple_associations() \
+       RETURNS trigger \
+       LANGUAGE plpgsql \
+       AS \$platform_apps_create_apple_associations\$ \
+       DECLARE \
+         organization_ios JSONB; \
+         app_ios JSONB; \
+         ios JSONB; \
+         team_id TEXT; \
+         bundle_prefix TEXT; \
+         prod_bundle TEXT; \
+         preview_bundle TEXT; \
+       BEGIN \
+         SELECT settings_json #> '{nativeStore,ios}' \
+           INTO organization_ios \
+           FROM directus.platform_organizations \
+          WHERE id = NEW.organization_id; \
+         app_ios := NEW.config_json #> '{nativeStore,ios}'; \
+         ios := (CASE WHEN jsonb_typeof(organization_ios) = 'object' THEN organization_ios ELSE '{}'::jsonb END) \
+             || (CASE WHEN jsonb_typeof(app_ios) = 'object' THEN app_ios ELSE '{}'::jsonb END); \
+         IF ios -> 'enabled' IS DISTINCT FROM 'true'::jsonb THEN \
+           RETURN NEW; \
+         END IF; \
+         team_id := BTRIM(COALESCE(ios ->> 'teamId', '')); \
+         bundle_prefix := NULLIF(BTRIM(ios ->> 'bundleIdPrefix'), ''); \
+         prod_bundle := COALESCE(NULLIF(BTRIM(ios ->> 'bundleId'), ''), bundle_prefix || '.' || NEW.app_key); \
+         preview_bundle := COALESCE(NULLIF(BTRIM(ios ->> 'previewBundleId'), ''), prod_bundle || '.preview'); \
+         IF team_id !~ '^[A-Z0-9]{10}\$' \
+           OR prod_bundle IS NULL OR preview_bundle IS NULL \
+           OR prod_bundle !~ '^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+\$' \
+           OR preview_bundle !~ '^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+\$' \
+           OR LENGTH(team_id || '.' || prod_bundle) > 255 \
+           OR LENGTH(team_id || '.' || preview_bundle) > 255 \
+           OR LOWER(prod_bundle) = LOWER(preview_bundle) \
+           OR NEW.production_hostname = NEW.preview_hostname THEN \
+           RAISE EXCEPTION 'Native iOS requires an Apple Team ID, valid separate bundle IDs, and distinct production and preview hostnames'; \
+         END IF; \
+         INSERT INTO directus.cms_content_items \
+           (id, site_key, release_channel, refresh_target, content_key, name, status, translation_enabled, content_json) \
+         SELECT gen_random_uuid(), NEW.site_key, target.channel, target.channel, \
+                'apple-app-site-association:' || target.hostname, \
+                NEW.display_name || ' Apple sign-in association', 'published', false, \
+                jsonb_build_object('apps', jsonb_build_array(team_id || '.' || target.bundle)) \
+           FROM (VALUES ('prod', NEW.production_hostname, prod_bundle), \
+                        ('preview', NEW.preview_hostname, preview_bundle)) AS target(channel, hostname, bundle) \
+         ON CONFLICT (site_key, release_channel, content_key) \
+           WHERE content_key IS NOT NULL AND BTRIM(content_key) <> '' AND site_key IS NOT NULL AND BTRIM(site_key) <> '' \
+         DO NOTHING; \
+         RETURN NEW; \
+       END; \
+       \$platform_apps_create_apple_associations\$; \
+       DO \$\$ \
+       BEGIN \
+         IF NOT EXISTS ( \
+           SELECT 1 FROM pg_trigger \
+            WHERE tgname = 'platform_apps_create_apple_associations_trigger' \
+              AND tgrelid = to_regclass('directus.platform_apps') \
+              AND NOT tgisinternal \
+         ) THEN \
+           CREATE TRIGGER platform_apps_create_apple_associations_trigger \
+           AFTER INSERT ON directus.platform_apps \
+           FOR EACH ROW EXECUTE FUNCTION directus.platform_apps_create_apple_associations(); \
+         END IF; \
+       END \
+       \$\$; \
        UPDATE cms_content_items ci \
           SET content_template_key = refs.template_key \
          FROM ( \
