@@ -2906,7 +2906,7 @@ data:
        CREATE INDEX IF NOT EXISTS platform_notification_delivery_attempts_status_idx ON platform_notification_delivery_attempts (status, channel, attempted_at DESC); \
        CREATE TABLE IF NOT EXISTS platform_native_push_installations (
          id UUID PRIMARY KEY,
-         owner_id TEXT NOT NULL CHECK (owner_id ~ '^google:[A-Za-z0-9_-]{1,128}$'),
+         owner_id TEXT NOT NULL,
          verified_email TEXT NOT NULL,
          release_channel TEXT NOT NULL CHECK (release_channel IN ('preview','production')),
          provider TEXT NOT NULL CHECK (provider = 'fcm'),
@@ -2914,9 +2914,25 @@ data:
          firebase_id_hash TEXT UNIQUE,
          active BOOLEAN NOT NULL DEFAULT TRUE,
          last_seen_at TIMESTAMPTZ NOT NULL,
+         CONSTRAINT platform_native_push_staff_owner_check
+           CHECK (owner_id ~ '^(google:[A-Za-z0-9_-]{1,128}|github:[0-9]{1,128})$'),
          CONSTRAINT platform_native_push_active_id
            CHECK (NOT active OR (firebase_installation_id IS NOT NULL AND firebase_id_hash IS NOT NULL))
        );
+       DO \$\$
+       BEGIN
+         IF NOT EXISTS (
+           SELECT 1 FROM pg_constraint
+           WHERE conrelid = 'platform_native_push_installations'::regclass
+             AND conname = 'platform_native_push_staff_owner_check'
+         ) THEN
+           ALTER TABLE platform_native_push_installations
+             ADD CONSTRAINT platform_native_push_staff_owner_check
+             CHECK (owner_id ~ '^(google:[A-Za-z0-9_-]{1,128}|github:[0-9]{1,128})$');
+         END IF;
+         ALTER TABLE platform_native_push_installations
+           DROP CONSTRAINT IF EXISTS platform_native_push_installations_owner_id_check;
+       END \$\$;
        CREATE INDEX IF NOT EXISTS platform_native_push_recipient_idx ON
          platform_native_push_installations (verified_email, release_channel, last_seen_at DESC) WHERE active;
        CREATE TABLE IF NOT EXISTS platform_notification_browser_subscriptions ( \
