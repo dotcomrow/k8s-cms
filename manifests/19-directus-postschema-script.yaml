@@ -2904,6 +2904,21 @@ data:
        UPDATE platform_notification_delivery_attempts SET date_created = now() WHERE date_created IS NULL; \
        CREATE INDEX IF NOT EXISTS platform_notification_delivery_attempts_request_idx ON platform_notification_delivery_attempts (notification_request_id, attempted_at DESC); \
        CREATE INDEX IF NOT EXISTS platform_notification_delivery_attempts_status_idx ON platform_notification_delivery_attempts (status, channel, attempted_at DESC); \
+       CREATE TABLE IF NOT EXISTS platform_native_push_installations (
+         id UUID PRIMARY KEY,
+         owner_id TEXT NOT NULL CHECK (owner_id ~ '^google:[A-Za-z0-9_-]{1,128}$'),
+         verified_email TEXT NOT NULL,
+         release_channel TEXT NOT NULL CHECK (release_channel IN ('preview','production')),
+         provider TEXT NOT NULL CHECK (provider = 'fcm'),
+         firebase_installation_id TEXT,
+         firebase_id_hash TEXT UNIQUE,
+         active BOOLEAN NOT NULL DEFAULT TRUE,
+         last_seen_at TIMESTAMPTZ NOT NULL,
+         CONSTRAINT platform_native_push_active_id
+           CHECK (NOT active OR (firebase_installation_id IS NOT NULL AND firebase_id_hash IS NOT NULL))
+       );
+       CREATE INDEX IF NOT EXISTS platform_native_push_recipient_idx ON
+         platform_native_push_installations (verified_email, release_channel, last_seen_at DESC) WHERE active;
        CREATE TABLE IF NOT EXISTS platform_notification_browser_subscriptions ( \
          id UUID PRIMARY KEY, \
          source TEXT NOT NULL DEFAULT 'internal-application-mfe', \
@@ -3907,6 +3922,7 @@ data:
       _upsert_collection_meta "platform_app_operation_steps" "timeline" "Detailed non-secret step status, results, and sanitized failure logs for platform app operations." "{{step_key}} | {{status}} | {{date_created}}"
       _upsert_collection_meta "platform_notification_requests" "notifications" "Validated notification requests accepted by the platform notification service and routed through Kafka/NiFi." "{{event_key}} | {{status}} | {{date_created}}"
       _upsert_collection_meta "platform_notification_delivery_attempts" "outgoing_mail" "Per-channel notification delivery attempt history written by the notification executor." "{{channel}} | {{status}} | {{attempted_at}}"
+      _upsert_collection_meta "platform_native_push_installations" "notifications_active" "Authenticated installed notification devices." "{{provider}} | {{release_channel}} | {{last_seen_at}}"
       _upsert_collection_meta "platform_notification_browser_subscriptions" "notifications_active" "Browser push subscription handles captured by Organization Management for deployment event updates." "{{source}} | {{status}} | {{last_seen_at}}"
       _upsert_collection_meta "platform_email_validation_subscriptions" "mark_email_unread" "Durable listeners that map CRM email-validation events to records that must be updated." "{{email}} | {{status}} | {{date_created}}"
       _upsert_collection_meta "platform_notification_templates" "mark_email_read" "Reusable notification templates resolved by the platform notification service from notification keys and parameters." "{{notification_key}} | {{status}} | {{locale}}"
@@ -10799,8 +10815,20 @@ data:
           _pn_token_vault_path="${PLATFORM_NOTIFICATION_DIRECTUS_TOKEN_VAULT_PATH:-secret/data/directus/platform-notification-service}"
           _pn_email="${PLATFORM_NOTIFICATION_DIRECTUS_EMAIL:-svc-platform-notification-service@svc.local}"
 
+          _pn_vault_field="token"
+          if [ "${1:-}" = "native-reader" ]; then
+            _pn_role_name="platform-native-push-reader"
+            _pn_policy_name="platform-native-push-reader"
+            _pn_token_vault_path="secret/data/directus/platform-native-push-reader"
+            _pn_email="svc-platform-native-push-reader@svc.local"
+            _pn_vault_field="value"
+          fi
+          _pn_token_response="$(mktemp)"
+          chmod 600 "${_pn_token_response}"
+
           if ! _has_user_col "token"; then
             echo "⚠️ directus_users.token column not found; cannot provision platform notification Directus token."
+            rm -f "${_pn_token_response}"
             return 0
           fi
 
@@ -10864,14 +10892,15 @@ data:
 
           _pn_token=""
           _pn_write_vault_token="0"
-          _pn_vault_code="$(curl -sS -o /tmp/platform-notification-directus-token.json -w '%{http_code}' \
+          _pn_vault_code="$(curl -sS --connect-timeout 3 --max-time 10 -o "${_pn_token_response}" -w '%{http_code}' \
             -H "X-Vault-Token: ${VAULT_TOKEN}" "${VAULT_ADDR}/v1/${_pn_token_vault_path}" || true)"
           if [ "${_pn_vault_code}" = "200" ]; then
-            _pn_token="$(jq -r '.data.data.token // empty' /tmp/platform-notification-directus-token.json 2>/dev/null || true)"
+            _pn_token="$(jq -r --arg field "${_pn_vault_field}" '.data.data[$field] // empty' "${_pn_token_response}" 2>/dev/null || true)"
           else
             _pn_write_vault_token="1"
           fi
 
+          rm -f "${_pn_token_response}"
           _pn_email_sql="$(printf '%s' "${_pn_email}" | sed "s/'/''/g")"
           _pn_user_id="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
             "SELECT id FROM directus.directus_users WHERE email='${_pn_email_sql}' LIMIT 1;" || true)"
@@ -10890,8 +10919,8 @@ data:
           fi
 
           if [ "${_pn_write_vault_token}" = "1" ]; then
-            _pn_token_payload="$(jq -nc --arg t "${_pn_token}" '{data:{token:$t}}')"
-            _pn_write_code="$(curl -sS -o /tmp/platform-notification-directus-token-write.json -w '%{http_code}' -X POST \
+            _pn_token_payload="$(jq -nc --arg t "${_pn_token}" --arg field "${_pn_vault_field}" '{data:{($field):$t}}')"
+            _pn_write_code="$(curl -sS --connect-timeout 3 --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
               -H "X-Vault-Token: ${VAULT_TOKEN}" -H "Content-Type: application/json" \
               -d "${_pn_token_payload}" "${VAULT_ADDR}/v1/${_pn_token_vault_path}" || true)"
             if [ "${_pn_write_code}" = "200" ] || [ "${_pn_write_code}" = "204" ]; then
@@ -10931,6 +10960,15 @@ data:
           _pn_permissions_json="$(_json_empty_for_type "${PERMISSIONS_TYPE:-}")"
           _pn_saved_role_name="${role_name:-}"
           role_name="${_pn_policy_name}"
+          if [ "${1:-}" = "native-reader" ]; then
+            _upsert_policy_action_permission "${_pn_policy_id}" "platform_native_push_installations" "read" \
+              '{"active":{"_eq":true}}' null '["id","release_channel","provider","firebase_installation_id","last_seen_at"]'
+            role_name="${_pn_saved_role_name}"
+            return 0
+          fi
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_native_push_installations" "read" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_native_push_installations" "create" "${_pn_permissions_json}"
+          _upsert_policy_action_permission "${_pn_policy_id}" "platform_native_push_installations" "update" "${_pn_permissions_json}"
           _upsert_policy_action_permission "${_pn_policy_id}" "platform_organizations" "read" "${_pn_permissions_json}"
           _upsert_policy_action_permission "${_pn_policy_id}" "platform_apps" "read" "${_pn_permissions_json}"
           _upsert_policy_action_permission "${_pn_policy_id}" "platform_notification_requests" "read" "${_pn_permissions_json}"
@@ -10959,6 +10997,7 @@ data:
         }
 
         _ensure_platform_notification_directus_identity
+        _ensure_platform_notification_directus_identity native-reader
 
         _ensure_billing_preview_directus_identity() {
           _billing_reader_name="platform-billing-preview-reader"
