@@ -2933,6 +2933,30 @@ data:
          ALTER TABLE platform_native_push_installations
            DROP CONSTRAINT IF EXISTS platform_native_push_installations_owner_id_check;
        END \$\$;
+       DO \$\$
+       BEGIN
+         IF NOT EXISTS (
+           SELECT 1 FROM pg_constraint
+           WHERE conrelid = 'platform_native_push_installations'::regclass
+             AND conname = 'platform_native_push_provider_details'
+         ) THEN
+           ALTER TABLE platform_native_push_installations
+             ADD COLUMN IF NOT EXISTS apns_device_token TEXT,
+             ADD COLUMN IF NOT EXISTS apns_token_hash TEXT;
+           ALTER TABLE platform_native_push_installations
+             DROP CONSTRAINT IF EXISTS platform_native_push_installations_provider_check,
+             DROP CONSTRAINT IF EXISTS platform_native_push_active_id,
+             ADD CONSTRAINT platform_native_push_provider_details CHECK (
+               (provider = 'fcm' AND apns_device_token IS NULL AND apns_token_hash IS NULL
+                 AND (NOT active OR (firebase_installation_id IS NOT NULL AND firebase_id_hash IS NOT NULL)))
+               OR (provider = 'apns' AND firebase_installation_id IS NULL AND firebase_id_hash IS NULL
+                 AND (NOT active OR (apns_device_token IS NOT NULL AND apns_device_token ~ '^([a-f0-9]{2}){16,256}$'
+                   AND apns_token_hash IS NOT NULL)))
+             );
+         END IF;
+       END \$\$;
+       CREATE UNIQUE INDEX IF NOT EXISTS platform_native_push_apns_token_channel_key ON
+         platform_native_push_installations (release_channel, apns_token_hash) WHERE apns_token_hash IS NOT NULL;
        CREATE INDEX IF NOT EXISTS platform_native_push_recipient_idx ON
          platform_native_push_installations (verified_email, release_channel, last_seen_at DESC) WHERE active;
        CREATE TABLE IF NOT EXISTS platform_notification_browser_subscriptions ( \
@@ -11043,7 +11067,7 @@ data:
           role_name="${_pn_policy_name}"
           if [ "${1:-}" = "native-reader" ]; then
             _upsert_policy_action_permission "${_pn_policy_id}" "platform_native_push_installations" "read" \
-              '{"active":{"_eq":true}}' null '["id","release_channel","provider","firebase_installation_id","last_seen_at"]'
+              '{"active":{"_eq":true}}' null '["id","release_channel","provider","firebase_installation_id","apns_device_token","last_seen_at"]'
             role_name="${_pn_saved_role_name}"
             return 0
           fi
