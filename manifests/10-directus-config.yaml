@@ -687,7 +687,8 @@ data:
           return staticModuleProviders.value;
         });
         const moduleRegistryEnabled = computed(() => asBoolean(resolvedOptions.value?.module_registry_enabled, false));
-        const moduleRegistryUrl = computed(() => asString(resolvedOptions.value?.module_registry_url).replace(/\/+$/g, ''));
+        // Both release channels are hosted by the production registry; field metadata cannot select another origin.
+        const moduleRegistryUrl = computed(() => 'https://cloudflare-mfe-module-registry-service.suncoast.systems');
         const moduleRegistryPath = computed(() => asString(resolvedOptions.value?.module_registry_path) || '/api/modules');
         const moduleRegistryChannelOption = computed(() => toLower(resolvedOptions.value?.module_registry_channel || 'auto'));
         const moduleRegistryChannelField = computed(() => asString(resolvedOptions.value?.module_registry_channel_field) || 'release_channel');
@@ -1306,6 +1307,9 @@ data:
           const suffix = asString(path);
           const normalizedPath = suffix.startsWith('/') ? suffix : `/${suffix}`;
           const url = new URL(`${prefix}${normalizedPath}`);
+          if (url.origin !== 'https://cloudflare-mfe-module-registry-service.suncoast.systems') {
+            throw new Error('Only the production MFE registry is permitted.');
+          }
           Object.entries(params).forEach(([key, value]) => {
             if (value === null || value === undefined) return;
             url.searchParams.set(key, String(value));
@@ -1322,6 +1326,7 @@ data:
             const response = await fetch(url.toString(), {
               method: 'GET',
               credentials: 'omit',
+              redirect: 'error',
               headers: { Accept: 'application/json' },
               signal: controller.signal,
             });
@@ -4225,6 +4230,7 @@ data:
         const mfeRegistryModuleRows = ref([]);
         const mfeRegistryDetailByKey = ref({});
         const mfeRegistryLoadError = ref('');
+        const mfeRegistryRefreshing = ref(false);
         const securityRoleChoices = ref([]);
         const securityRoleLoading = ref(false);
         const securityRoleError = ref('');
@@ -4270,13 +4276,8 @@ data:
           if (typeof v === 'string') return v.toLowerCase() !== 'false';
           return v !== false;
         });
-        const moduleRegistryUrl = computed(() =>
-          pickFirstNonEmptyString(
-            resolvedOptions.value?.module_registry_url,
-            resolvedOptions.value?.moduleRegistryUrl,
-            DEFAULT_MODULE_REGISTRY_URL,
-          ).replace(/\/+$/g, '')
-        );
+        // Do not permit old field metadata to direct this editor to a separate registry.
+        const moduleRegistryUrl = computed(() => DEFAULT_MODULE_REGISTRY_URL);
         const moduleRegistryHasUrl = computed(() => Boolean(moduleRegistryUrl.value));
         const moduleRegistryEnabled = computed(() => {
           const explicit = resolvedOptions.value?.module_registry_enabled ?? resolvedOptions.value?.moduleRegistryEnabled;
@@ -4562,6 +4563,9 @@ data:
           const suffix = asString(path);
           const normalizedPath = suffix.startsWith('/') ? suffix : `/${suffix}`;
           const url = new URL(`${prefix}${normalizedPath}`);
+          if (url.origin !== 'https://cloudflare-mfe-module-registry-service.suncoast.systems') {
+            throw new Error('Only the production MFE registry is permitted.');
+          }
           Object.entries(params).forEach(([key, value]) => {
             if (value === null || value === undefined || value === '') return;
             url.searchParams.set(key, String(value));
@@ -4569,7 +4573,8 @@ data:
 
           const cacheKey = asString(cacheConfig?.cacheKey);
           const cacheTtlMs = asInteger(cacheConfig?.cacheTtlMs, moduleRegistryCacheTtlMs.value);
-          const cached = readRegistryCache(cacheKey);
+          const fresh = cacheConfig?.fresh === true;
+          const cached = fresh ? null : readRegistryCache(cacheKey);
           if (cached) return cached;
 
           const controller = new AbortController();
@@ -4578,6 +4583,8 @@ data:
             const response = await fetch(url.toString(), {
               method: 'GET',
               credentials: 'omit',
+              cache: fresh ? 'no-store' : 'default',
+              redirect: 'error',
               headers: { Accept: 'application/json' },
               signal: controller.signal,
             });
@@ -4586,7 +4593,7 @@ data:
               const message = payload?.error || payload?.errors?.[0]?.message || `Request failed (${response.status})`;
               throw new Error(message);
             }
-            writeRegistryCache(cacheKey, cacheTtlMs, payload);
+            if (!fresh) writeRegistryCache(cacheKey, cacheTtlMs, payload);
             return payload;
           } finally {
             clearTimeout(timeout);
@@ -5083,6 +5090,7 @@ data:
           const response = await externalApiGet(moduleRegistryUrl.value, detailPath, {}, {
             cacheKey: `module-detail:${moduleRegistryUrl.value}:${detailPath}:${resolveRegistryChannel()}`,
             cacheTtlMs: moduleRegistryCacheTtlMs.value,
+            fresh: true,
           });
 
           const normalized = normalizeRegistryModuleDefinition(response, key);
@@ -5281,6 +5289,7 @@ data:
               }, {
                 cacheKey: `mfe-props-module-list:${moduleRegistryUrl.value}:${moduleRegistryPath.value}:${channel}:${moduleRegistryLimit.value}`,
                 cacheTtlMs: moduleRegistryCacheTtlMs.value,
+                fresh: true,
               });
               return normalizeRegistryRows(response)
                 .map((row) => normalizeObject(parseJsonLike(row, {})))
@@ -5300,6 +5309,7 @@ data:
             };
 
             const rows = await fetchRowsForChannel(activeChannel);
+            if (resolveRegistryChannel() !== activeChannel) return;
             mfeRegistryModuleRows.value = rows;
             mfeRegistryLoadError.value = '';
           } catch (error) {
@@ -5308,14 +5318,15 @@ data:
           }
         };
 
-        const ensureMfeRegistryDetail = async (registryKeyValue) => {
+        const ensureMfeRegistryDetail = async (registryKeyValue, force = false) => {
           const normalizedKey = asString(registryKeyValue);
           if (!normalizedKey || !moduleRegistryHasUrl.value) return;
-          if (mfeRegistryDetailByKey.value[normalizedKey]) return;
+          if (!force && mfeRegistryDetailByKey.value[normalizedKey]) return;
           const detailPath = buildModuleRegistryDetailPath(normalizedKey);
           const response = await externalApiGet(moduleRegistryUrl.value, detailPath, {}, {
             cacheKey: `mfe-props-module-detail:${moduleRegistryUrl.value}:${detailPath}:${resolveRegistryChannel()}`,
             cacheTtlMs: moduleRegistryCacheTtlMs.value,
+            fresh: true,
           });
           mfeRegistryDetailByKey.value = {
             ...mfeRegistryDetailByKey.value,
@@ -5323,6 +5334,21 @@ data:
           };
         };
     
+        const refreshMfeRegistryVersions = async () => {
+          if (mfeRegistryRefreshing.value) return;
+          const registryKey = selectedMfeRegistryKey.value;
+          if (!registryKey) return;
+          mfeRegistryRefreshing.value = true;
+          mfeRegistryLoadError.value = '';
+          try {
+            await ensureMfeRegistryDetail(registryKey, true);
+          } catch (error) {
+            mfeRegistryLoadError.value = error?.message || 'Unable to refresh module registry versions.';
+          } finally {
+            mfeRegistryRefreshing.value = false;
+          }
+        };
+
         watch(
           () => JSON.stringify({
             moduleKey: moduleKey.value,
@@ -6007,6 +6033,9 @@ data:
 
             const nextProps = { ...mergedProps.value };
             let changed = false;
+            if (asString(nextProps.registryUrl) !== moduleRegistryUrl.value || asString(nextProps.channel) !== channel) {
+              changed = true; // normalizeMfeRegistryRuntimeConfig retains the selected release and canonicalizes the origin.
+            }
 
             if (selectedVersion && asString(nextProps?.version) !== selectedVersion) {
               nextProps.version = selectedVersion;
@@ -6895,6 +6924,13 @@ data:
               ? h('p', { class: 'cms-module-props-editor__error' }, mfeRegistryLoadError.value)
               : null,
             control,
+            canUseRegistryBackedMfeSelect && isVersionProp
+              ? renderButtonControl({
+                  label: mfeRegistryRefreshing.value ? 'Refreshing versions...' : 'Refresh registry versions',
+                  disabled: disabled || mfeRegistryRefreshing.value || !selectedMfeRegistryKey.value,
+                  onClick: () => { void refreshMfeRegistryVersions(); },
+                })
+              : null,
           ]);
         };
     
@@ -8041,7 +8077,8 @@ data:
         const pageAppField = computed(() => asString(resolvedOptions.value?.page_app_field) || 'app_id');
         const pageSiteField = computed(() => asString(resolvedOptions.value?.page_site_field) || 'site_key');
         const moduleRegistryEnabled = computed(() => asBoolean(resolvedOptions.value?.module_registry_enabled, false));
-        const moduleRegistryUrl = computed(() => asString(resolvedOptions.value?.module_registry_url).replace(/\/+$/g, ''));
+        // Both release channels are hosted by the production registry; field metadata cannot select another origin.
+        const moduleRegistryUrl = computed(() => 'https://cloudflare-mfe-module-registry-service.suncoast.systems');
         const moduleRegistryPath = computed(() => asString(resolvedOptions.value?.module_registry_path) || '/api/modules');
         const moduleRegistryChannelOption = computed(() => toLower(resolvedOptions.value?.module_registry_channel || 'auto'));
         const moduleRegistryLimit = computed(() => {
@@ -8876,6 +8913,9 @@ data:
           const suffix = asString(path);
           const normalizedPath = suffix.startsWith('/') ? suffix : `/${suffix}`;
           const url = new URL(`${prefix}${normalizedPath}`);
+          if (url.origin !== 'https://cloudflare-mfe-module-registry-service.suncoast.systems') {
+            throw new Error('Only the production MFE registry is permitted.');
+          }
           Object.entries(params).forEach(([key, value]) => {
             if (value === null || value === undefined || value === '') return;
             url.searchParams.set(key, String(value));
@@ -8893,6 +8933,7 @@ data:
               method: 'GET',
               credentials: 'omit',
               cache: 'no-store',
+              redirect: 'error',
               headers: {
                 Accept: 'application/json',
               },
