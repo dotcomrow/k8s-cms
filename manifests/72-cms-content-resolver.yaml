@@ -500,7 +500,9 @@ data:
                             refresh_after = 30
                         except Exception as failure:
                             logger.warning("CMS Updates cache policy refresh failed: %s", type(failure).__name__)
-                            policies = {}
+                            # Preserve the last known policy so a transient
+                            # Directus failure cannot disable the shared cache.
+                            policies = self._policies
                             refresh_after = 5
                         if policies != self._policies:
                             self._policies = policies
@@ -514,7 +516,6 @@ data:
     class CacheEntry:
         value: Snapshot
         fresh_until: float
-        stale_until: float
         retry_at: float = 0
 
 
@@ -535,7 +536,9 @@ data:
                 if now < entry.fresh_until:
                     return entry.value
 
-            stale = entry if entry is not None and now < entry.stale_until else None
+            # Keep the last successful public snapshot available while a
+            # background refresh runs or the origin is temporarily unavailable.
+            stale = entry
             pending = self._in_flight.get(key)
             if pending is None and len(self._in_flight) < self._max_in_flight and (stale is None or now >= stale.retry_at):
                 pending = asyncio.create_task(self._refresh(key, ttl_seconds, load))
@@ -553,12 +556,15 @@ data:
                 value = await load()
                 if len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()) <= self._max_bytes:
                     fresh_until = self._now() + ttl_seconds
-                    self._entries[key] = CacheEntry(value, fresh_until, fresh_until + 60)
+                    self._entries[key] = CacheEntry(value, fresh_until)
                     self._entries.move_to_end(key)
                     if len(self._entries) > self._max_entries:
                         self._entries.popitem(last=False)
                 else:
-                    self._entries.pop(key, None)
+                    # Do not evict a usable snapshot because a replacement is
+                    # unexpectedly large. Cold callers still receive the live
+                    # response, while warm callers retain the last bounded copy.
+                    pass
                 return value
             except Exception:
                 entry = self._entries.get(key)

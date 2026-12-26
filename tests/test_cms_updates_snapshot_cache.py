@@ -112,6 +112,14 @@ class UpdatesSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.updates(**preview), snapshot("Fresh"))
         self.assertEqual(self.policy_source.await_count, 2)
 
+    async def test_policy_refresh_failure_keeps_last_known_cache_policy(self):
+        original = await self.updates(**preview)
+        self.policy_source.side_effect = RuntimeError("Directus unavailable")
+        self.load.return_value = snapshot("Should not be fetched")
+        self.time = 30
+        self.assertEqual(await self.updates(**preview), original)
+        self.assertEqual(self.load.await_count, 1)
+
     async def test_refreshes_after_five_minutes_and_preserves_complete_snapshot_while_loading(self):
         original = await self.updates(**preview)
         self.time = 299
@@ -135,7 +143,7 @@ class UpdatesSnapshotTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(await self.updates(**preview), snapshot("Newly published"))
 
-    async def test_keeps_previous_success_temporarily_and_never_caches_a_failed_fetch(self):
+    async def test_keeps_previous_success_during_extended_origin_failure(self):
         original = await self.updates(**preview)
         self.load.side_effect = HTTPException(503, "upstream unavailable")
         self.time = 300
@@ -144,11 +152,15 @@ class UpdatesSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.time = 302
         self.assertEqual(await self.updates(**preview), original)
         self.assertEqual(self.load.await_count, 2)
-        self.time = 360
-        failed = await self.client.get("/updates", params={**preview, "limit": 5})
-        self.assertEqual(failed.status_code, 503)
+        self.time = 3600
+        self.assertEqual(await self.updates(**preview), original)
+        await asyncio.sleep(0)
+        self.assertEqual(self.load.await_count, 3)
         self.load.side_effect = None
         self.load.return_value = snapshot("Recovered")
+        self.time = 3605
+        self.assertEqual(await self.updates(**preview), original)
+        await asyncio.sleep(0)
         self.assertEqual(await self.updates(**preview), snapshot("Recovered"))
 
     async def test_filters_and_pages_do_not_share_values_and_capacity_is_bounded(self):

@@ -2,20 +2,23 @@ const MAX_STATUS_SCOPES = 64;
 const FAILED_REFRESH_BACKOFF_MS = 5_000;
 
 type CacheEntry<T> = {
-  snapshot?: { result: Promise<T>; expiresAt: number; staleUntil: number };
+  snapshot?: { result: Promise<T>; expiresAt: number };
   inFlight?: Promise<T>;
   retryAt?: number;
+};
+
+export type PublicStatusCache<T> = ((siteKey: string, releaseChannel: string) => Promise<T>) & {
+  hasSnapshot(siteKey: string, releaseChannel: string): boolean;
 };
 
 export function createPublicStatusCache<T>(
   load: (siteKey: string, releaseChannel: string) => Promise<T>,
   ttlMs: number,
-  staleGraceMs = 0,
   now: () => number = () => performance.now()
-): (siteKey: string, releaseChannel: string) => Promise<T> {
+): PublicStatusCache<T> {
   const entries = new Map<string, CacheEntry<T>>();
 
-  return (siteKey, releaseChannel) => {
+  const read = ((siteKey: string, releaseChannel: string) => {
     const key = `${siteKey}/${releaseChannel}`;
     const current = entries.get(key);
     const snapshot = current?.snapshot;
@@ -24,7 +27,9 @@ export function createPublicStatusCache<T>(
       return snapshot.result;
     }
 
-    const stale = snapshot && snapshot.staleUntil > time ? snapshot.result : undefined;
+    // A completed public snapshot is always safer and faster than replacing the
+    // page with an empty fallback while a refresh is slow or unavailable.
+    const stale = snapshot?.result;
     if (current?.inFlight) {
       return stale ?? current.inFlight;
     }
@@ -39,14 +44,14 @@ export function createPublicStatusCache<T>(
     const entry: CacheEntry<T> = current ?? {};
     const refresh = Promise.resolve().then(() => load(siteKey, releaseChannel)).then((value) => {
       const expiresAt = now() + ttlMs;
-      entry.snapshot = { result: Promise.resolve(value), expiresAt, staleUntil: expiresAt + staleGraceMs };
+      entry.snapshot = { result: Promise.resolve(value), expiresAt };
       entry.inFlight = undefined;
       entry.retryAt = undefined;
       return value;
     }, (error: unknown) => {
       entry.inFlight = undefined;
       if (entries.get(key) === entry) {
-        if (snapshot && snapshot.staleUntil > now()) {
+        if (snapshot) {
           entry.retryAt = now() + FAILED_REFRESH_BACKOFF_MS;
         } else {
           entries.delete(key);
@@ -61,5 +66,8 @@ export function createPublicStatusCache<T>(
       void refresh.catch(() => {});
     }
     return stale ?? refresh;
-  };
+  }) as PublicStatusCache<T>;
+  read.hasSnapshot = (siteKey, releaseChannel) =>
+    entries.get(`${siteKey}/${releaseChannel}`)?.snapshot !== undefined;
+  return read;
 }

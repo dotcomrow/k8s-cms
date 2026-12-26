@@ -95,6 +95,10 @@ spec:
               value: "8000"
             - name: RUN_TIMEOUT_MS
               value: "120000"
+            - name: PUBLIC_STATUS_CACHE_SECONDS
+              value: "60"
+            - name: PUBLIC_STATUS_PREWARM_SCOPES
+              value: "external/preview"
             - name: RATE_MAX
               value: "90"
           startupProbe:
