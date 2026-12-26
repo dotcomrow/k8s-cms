@@ -1417,10 +1417,10 @@ data:
          analytics_google_measurement_id TEXT NULL, \
          analytics_openobserve_rum_script_url TEXT NULL, \
          analytics_openobserve_rum_config JSONB NULL, \
-         page_cache_enabled BOOLEAN NULL, \
-         page_cache_browser_max_age_seconds INTEGER NULL, \
-         page_cache_cdn_max_age_seconds INTEGER NULL, \
-         page_cache_stale_while_revalidate_seconds INTEGER NULL, \
+         page_cache_enabled BOOLEAN NULL DEFAULT false, \
+         page_cache_browser_max_age_seconds INTEGER NULL DEFAULT 0, \
+         page_cache_cdn_max_age_seconds INTEGER NULL DEFAULT 60, \
+         page_cache_stale_while_revalidate_seconds INTEGER NULL DEFAULT 604800, \
          head_title TEXT NULL, \
          head_description TEXT NULL, \
          head_theme_color TEXT NULL, \
@@ -1635,9 +1635,13 @@ data:
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS analytics_openobserve_rum_script_url TEXT; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS analytics_openobserve_rum_config JSONB; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS page_cache_enabled BOOLEAN; \
+       ALTER TABLE IF EXISTS cms_pages ALTER COLUMN page_cache_enabled SET DEFAULT false; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS page_cache_browser_max_age_seconds INTEGER; \
+       ALTER TABLE IF EXISTS cms_pages ALTER COLUMN page_cache_browser_max_age_seconds SET DEFAULT 0; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS page_cache_cdn_max_age_seconds INTEGER; \
+       ALTER TABLE IF EXISTS cms_pages ALTER COLUMN page_cache_cdn_max_age_seconds SET DEFAULT 60; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS page_cache_stale_while_revalidate_seconds INTEGER; \
+       ALTER TABLE IF EXISTS cms_pages ALTER COLUMN page_cache_stale_while_revalidate_seconds SET DEFAULT 604800; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS head_title TEXT; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS head_description TEXT; \
        ALTER TABLE IF EXISTS cms_pages ADD COLUMN IF NOT EXISTS head_theme_color TEXT; \
@@ -7092,10 +7096,10 @@ data:
       analytics_google_measurement_id_note="Optional: Google Analytics 4 measurement id (example: G-XXXXXXXXXX). Leave empty to disable GA."
       analytics_openobserve_rum_script_url_note="Optional: OpenObserve browser RUM script URL. Leave empty to disable OpenObserve RUM for this page."
       analytics_openobserve_rum_config_note="Optional JSON object passed to OpenObserve RUM init. Used only when OpenObserve script URL is set."
-      page_cache_enabled_note="Enable public HTML response caching for this page. Only use for public pages with no per-user HTML. The shell ignores this when Force Login For Page Access is enabled."
+      page_cache_enabled_note="Enable page-specific public HTML cache overrides. Anonymous public HTML otherwise uses the shell's manifest-owned shared-cache defaults. Authenticated and browser-subscription ownership requests always bypass the shared cache."
       page_cache_browser_max_age_seconds_note="Browser Cache-Control max-age in seconds. Use 0 to make browsers revalidate while Cloudflare can still cache."
       page_cache_cdn_max_age_seconds_note="Cloudflare CDN s-maxage in seconds. Use 0 to disable CDN HTML caching even when page caching is enabled. If this page varies by Accept-Language, Cloudflare Cache Rules must vary on Accept-Language."
-      page_cache_stale_while_revalidate_seconds_note="Cloudflare stale-while-revalidate window in seconds after CDN max-age expires."
+      page_cache_stale_while_revalidate_seconds_note="Cloudflare stale-while-revalidate and stale-if-error window in seconds after CDN max-age expires."
       seo_title_note="Primary default title for SEO/browser metadata. Recommended: set SEO Title + SEO Description, then leave Head Title/Description empty unless override is needed."
       seo_description_note="Primary default description for SEO/browser metadata. Recommended: set this once and only use Head Description when a page-specific override is needed."
       head_title_note="Override only: set when browser title must differ from SEO Title. Leave empty to use SEO Title, then page Title."
