@@ -29,6 +29,7 @@ const envSchema = z.object({
   VAULT_TOKEN_FILE: z.string().default("/vault-secrets/vault-token"),
   TOKEN_CACHE_SECONDS: z.string().default("300"),
   PUBLIC_STATUS_CACHE_SECONDS: z.coerce.number().int().min(60).max(120).default(60),
+  PUBLIC_STATUS_PREWARM_SCOPES: z.string().default("external/preview"),
   OPENAPI_SERVER_URL: z.string().default("http://runtime-status-service.directus.svc.cluster.local:8080"),
   DEFAULT_MANUAL_HIGH_IMPACT_ALLOWED: z.string().default("false")
 });
@@ -47,6 +48,22 @@ const VAULT_ADDR = env.VAULT_ADDR.replace(/\/+$/, "");
 const TOKEN_CACHE_SECONDS = Math.max(5, Number(env.TOKEN_CACHE_SECONDS) || 300);
 const OPENAPI_SERVER_URL = env.OPENAPI_SERVER_URL || "/";
 const DEFAULT_MANUAL_HIGH_IMPACT_ALLOWED = env.DEFAULT_MANUAL_HIGH_IMPACT_ALLOWED.toLowerCase() === "true";
+
+type PublicStatusScope = { siteKey: string; releaseChannel: "preview" | "prod" };
+
+function parsePublicStatusScopes(value: string): PublicStatusScope[] {
+  const scopes = new Map<string, PublicStatusScope>();
+  for (const rawScope of value.split(",")) {
+    const [siteKey = "", releaseChannel = ""] = rawScope.trim().split("/");
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(siteKey) || (releaseChannel !== "preview" && releaseChannel !== "prod")) {
+      continue;
+    }
+    scopes.set(`${siteKey}/${releaseChannel}`, { siteKey, releaseChannel });
+  }
+  return scopes.size > 0
+    ? [...scopes.values()]
+    : [{ siteKey: "external", releaseChannel: "preview" }];
+}
 
 type JsonRecord = Record<string, unknown>;
 type CanaryStatus = "running" | "succeeded" | "failed" | "skipped";
@@ -688,8 +705,39 @@ async function buildPublicSummary(siteKey: string, releaseChannel: string): Prom
 }
 
 const publicStatusTtlMs = env.PUBLIC_STATUS_CACHE_SECONDS * 1000;
-const publicStatusStaleGraceMs = Math.min(20_000, 120_000 - publicStatusTtlMs);
-const getPublicSummary = createPublicStatusCache(buildPublicSummary, publicStatusTtlMs, publicStatusStaleGraceMs);
+const getPublicSummary = createPublicStatusCache(async (siteKey, releaseChannel) => {
+  const summary = await buildPublicSummary(siteKey, releaseChannel);
+  if (!Array.isArray(summary.components) || summary.components.length === 0) {
+    throw new Error("public_status_snapshot_empty");
+  }
+  return summary;
+}, publicStatusTtlMs);
+const publicStatusPrewarmScopes = parsePublicStatusScopes(env.PUBLIC_STATUS_PREWARM_SCOPES);
+
+async function prewarmPublicStatus(): Promise<void> {
+  const results = await Promise.allSettled(publicStatusPrewarmScopes.map(({ siteKey, releaseChannel }) =>
+    getPublicSummary(siteKey, releaseChannel)
+  ));
+  const failed = results.filter((result) => result.status === "rejected").length;
+  if (failed > 0) {
+    console.warn("public_status_prewarm_incomplete", {
+      failed,
+      configured: publicStatusPrewarmScopes.length
+    });
+  }
+}
+
+function publicStatusPrewarmReady(): boolean {
+  return publicStatusPrewarmScopes.every(({ siteKey, releaseChannel }) =>
+    getPublicSummary.hasSnapshot(siteKey, releaseChannel)
+  );
+}
+
+void prewarmPublicStatus();
+const publicStatusRefreshTimer = setInterval(() => {
+  void prewarmPublicStatus();
+}, Math.max(5_000, publicStatusTtlMs));
+publicStatusRefreshTimer.unref();
 
 function getStepConfigs(definition: CanaryDefinition): CanaryStepConfig[] {
   const config = asRecord(definition.config_json) ?? {};
@@ -1159,6 +1207,10 @@ app.get("/healthz", async (_req, res) => {
 
 app.get("/readyz", async (_req, res) => {
   try {
+    if (!publicStatusPrewarmReady()) {
+      res.status(503).json({ ok: false, reason: "public_status_cache_not_ready" });
+      return;
+    }
     const token = await directusToken();
     const result = await httpJson<unknown>(`${DIRECTUS_BASE_URL}${DIRECTUS_HEALTH_PATH}`, {
       headers: { authorization: `Bearer ${token}` },

@@ -7,14 +7,18 @@ test("reuses cached results per site and channel until expiration", async () => 
   let generation = 0;
   const summary = createPublicStatusCache(async (site, channel) => ({
     site, channel, generation: ++generation
-  }), 60_000, 0, () => time);
+  }), 60_000, () => time);
 
   const preview = await summary("external", "preview");
+  assert.equal(summary.hasSnapshot("external", "preview"), true);
+  assert.equal(summary.hasSnapshot("external", "prod"), false);
   assert.notDeepEqual(await summary("external", "prod"), preview);
   assert.notDeepEqual(await summary("internal", "preview"), preview);
   time = 59_999;
   assert.deepEqual(await summary("external", "preview"), preview);
   time = 60_000;
+  assert.deepEqual(await summary("external", "preview"), preview);
+  await new Promise(resolve => setImmediate(resolve));
   assert.notDeepEqual(await summary("external", "preview"), preview);
   assert.equal(generation, 4);
 });
@@ -27,7 +31,7 @@ test("shares an in-flight check and starts the TTL after the check finishes", as
   const summary = createPublicStatusCache(() => {
     loadCount++;
     return pending;
-  }, 60_000, 0, () => time);
+  }, 60_000, () => time);
 
   const firstRequest = summary("external", "preview");
   time = 10_000;
@@ -56,7 +60,7 @@ test("serves the previous completed snapshot while one refresh runs, then publis
   let calls = 0;
   let finishRefresh;
   const next = new Promise(resolve => { finishRefresh = resolve; });
-  const summary = createPublicStatusCache(async () => ++calls === 1 ? "operational" : next, 60_000, 20_000, () => time);
+  const summary = createPublicStatusCache(async () => ++calls === 1 ? "operational" : next, 60_000, () => time);
 
   assert.equal(await summary("external", "preview"), "operational");
   time = 60_000;
@@ -65,20 +69,20 @@ test("serves the previous completed snapshot while one refresh runs, then publis
   assert.equal(calls, 2);
 
   time = 80_000;
-  const waiting = summary("external", "preview");
-  assert.equal(summary("external", "preview"), waiting);
+  assert.equal(await summary("external", "preview"), "operational");
+  assert.equal(await summary("external", "preview"), "operational");
   finishRefresh("outage");
-  assert.equal(await waiting, "outage");
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(await summary("external", "preview"), "outage");
 });
 
-test("backs off a failed background refresh and stops serving stale data at the age limit", async () => {
+test("backs off a failed background refresh and keeps the last successful snapshot", async () => {
   let time = 0;
   let calls = 0;
   const summary = createPublicStatusCache(async () => {
     if (++calls === 1) return "operational";
     throw new Error("Directus unavailable");
-  }, 60_000, 20_000, () => time);
+  }, 60_000, () => time);
 
   assert.equal(await summary("external", "preview"), "operational");
   time = 60_000;
@@ -91,7 +95,8 @@ test("backs off a failed background refresh and stops serving stale data at the 
   assert.equal(await summary("external", "preview"), "operational");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 3);
-  time = 80_000;
-  await assert.rejects(summary("external", "preview"), /Directus unavailable/);
+  time = 86_000;
+  assert.equal(await summary("external", "preview"), "operational");
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 4);
 });
