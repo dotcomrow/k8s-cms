@@ -1,6 +1,7 @@
 {
   "name": "runtime-status-service",
   "version": "1.0.0",
+  "license": "AGPL-3.0-only",
   "description": "Runtime canary status API and lightweight canary runner for internal operations",
   "type": "module",
   "scripts": {
