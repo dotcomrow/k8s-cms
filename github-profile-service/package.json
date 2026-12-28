@@ -1,6 +1,7 @@
 {
   "name": "directus-github-profile-proxy",
   "version": "1.0.0",
+  "license": "AGPL-3.0-only",
   "description": "Express + TypeScript proxy that reshapes GitHub user/teams into a Directus-friendly profile with groups",
   "type": "module",
   "scripts": {

@@ -148,3 +148,9 @@ Generic providers without billing APIs use `adapter: "generic"` and can read cos
 - `billing-breakdown-json` -> `SERVERPRONTO_BILLING_BREAKDOWN_JSON`
 
 For portal-only vendors, keep browser automation or AI screen parsing in a scheduled ingestion job that writes these generic billing values. Do not put portal scraping in the request path for `/billing/summary`.
+
+## License
+
+Original work in this repository is licensed under the
+[GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+Third-party materials and files with separate license notices retain their own terms.
