@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { createPublicStatusCache } from "./public-status-cache.js";
+import { resolveSignalPublicChecks } from "./signal-public-checks.js";
 import { probePublicHttp, publicProbeErrorCode } from "./public-status-probe.js";
 import { kubernetesReadinessCredentials } from "./kubernetes-readiness.js";
 
@@ -652,7 +653,7 @@ function aggregatePublicChecks(component: StatusComponent, checks: PublicCheckRe
   return "operational";
 }
 
-async function buildPublicSummary(siteKey: string, releaseChannel: string): Promise<JsonRecord> {
+async function buildPublicSummary(siteKey: string, releaseChannel: string) {
   const [components, checks] = await Promise.all([listStatusComponents(siteKey, releaseChannel), listStatusChecks()]);
   const resolved = await Promise.all(components.map(async (component) => {
     const componentChecks = checks.filter((check) => {
@@ -669,7 +670,7 @@ async function buildPublicSummary(siteKey: string, releaseChannel: string): Prom
       maintenance: "Scheduled maintenance",
       unknown: "Status unavailable"
     };
-    return {
+    const publicComponent = {
       key: component.component_key,
       name: component.name,
       description: component.description || "",
@@ -681,36 +682,48 @@ async function buildPublicSummary(siteKey: string, releaseChannel: string): Prom
         : component.public_message || results.find((result) => result.status === status)?.message || defaultMessages[status],
       last_checked_at: lastChecked
     };
+    return {
+      publicComponent,
+      signalChecks: component.component_key === "signal"
+        ? resolveSignalPublicChecks(componentChecks.map((check, index) => ({
+            ...results[index],
+            key: check.check_key
+          })))
+        : []
+    };
   }));
-  const statuses = resolved.map((component) => component.status as PublicStatus);
+  const statuses = resolved.map(({ publicComponent }) => publicComponent.status);
   const overallStatus: PublicStatus = statuses.includes("outage") ? "outage"
     : statuses.includes("degraded") ? "degraded"
       : statuses.includes("maintenance") ? "maintenance"
         : statuses.includes("unknown") || statuses.length === 0 ? "unknown" : "operational";
   const count = (status: PublicStatus) => statuses.filter((entry) => entry === status).length;
   return {
-    ok: true,
-    generated_at: new Date().toISOString(),
-    overall_status: overallStatus,
-    counts: {
-      components: resolved.length,
-      operational: count("operational"),
-      degraded: count("degraded"),
-      outage: count("outage"),
-      maintenance: count("maintenance"),
-      unknown: count("unknown")
+    summary: {
+      ok: true,
+      generated_at: new Date().toISOString(),
+      overall_status: overallStatus,
+      counts: {
+        components: resolved.length,
+        operational: count("operational"),
+        degraded: count("degraded"),
+        outage: count("outage"),
+        maintenance: count("maintenance"),
+        unknown: count("unknown")
+      },
+      components: resolved.map(({ publicComponent }) => publicComponent)
     },
-    components: resolved
+    signalChecks: resolved.flatMap(({ signalChecks }) => signalChecks)
   };
 }
 
 const publicStatusTtlMs = env.PUBLIC_STATUS_CACHE_SECONDS * 1000;
 const getPublicSummary = createPublicStatusCache(async (siteKey, releaseChannel) => {
-  const summary = await buildPublicSummary(siteKey, releaseChannel);
-  if (!Array.isArray(summary.components) || summary.components.length === 0) {
+  const snapshot = await buildPublicSummary(siteKey, releaseChannel);
+  if (snapshot.summary.components.length === 0) {
     throw new Error("public_status_snapshot_empty");
   }
-  return summary;
+  return snapshot;
 }, publicStatusTtlMs);
 const publicStatusPrewarmScopes = parsePublicStatusScopes(env.PUBLIC_STATUS_PREWARM_SCOPES);
 
@@ -1121,7 +1134,11 @@ async function handleAction(input: JsonRecord): Promise<unknown> {
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(siteKey) || !["preview", "prod"].includes(releaseChannel)) {
       throw Object.assign(new Error("A valid site_key and release_channel are required"), { status: 400 });
     }
-    return getPublicSummary(siteKey, releaseChannel);
+    const { summary, signalChecks } = await getPublicSummary(siteKey, releaseChannel);
+    if (input.include_signal_checks === true) {
+      return { ok: true, signal_checks: signalChecks };
+    }
+    return summary;
   }
 
   return buildSummary();
@@ -1180,7 +1197,8 @@ const openApiSpec = {
                       request_id: { type: "string" },
                       limit: { type: "integer" },
                       site_key: { type: "string" },
-                      release_channel: { type: "string", enum: ["preview", "prod"] }
+                      release_channel: { type: "string", enum: ["preview", "prod"] },
+                      include_signal_checks: { type: "boolean", description: "Include the public Signal checks in public_summary." }
                     }
                   }
                 }
