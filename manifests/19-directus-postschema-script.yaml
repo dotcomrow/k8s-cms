@@ -12774,8 +12774,26 @@ data:
 
                 update_read_options="$(jq -nc \
                   '{collection:"{{ $trigger.collection }}",key:"{{ $trigger.keys[0] }}",query:{fields:["*"]},emitEvents:false,permissions:"$full"}')"
+                # Module records have no app_id. Resolve ownership through their
+                # page placement in the app and channel this flow refreshes.
+                update_module_placement_options="$(jq -nc --arg app_id "${platform_content_app_id_effective}" --arg site "${site_key}" --arg target "${target_key}" \
+                  '{collection:"cms_page_blocks",query:{fields:["item"],limit:1,filter:{
+                    collection:{_eq:"{{ $trigger.collection }}"},
+                    item:{_eq:"{{ $trigger.keys[0] }}"},
+                    page_id:{app_id:{_eq:$app_id},site_key:{_eq:$site},release_channel:{_eq:$target},status:{_eq:"published"}}
+                  }},emitEvents:false,permissions:"$full"}')"
                 update_match_options="$(jq -nc --arg app_id "${platform_content_app_id_effective}" --arg site "${site_key}" --arg target "${target_key}" \
-                  '{filter:{_and:[{read_item:{app_id:{_eq:$app_id}}},{_or:[{read_item:{site_key:{_eq:$site}}},{read_item:{site_key:{_null:true}}},{read_item:{site_key:{_eq:""}}}]},{_or:[{read_item:{refresh_target:{_eq:$target}}},{read_item:{refresh_target:{_eq:"both"}}},{read_item:{refresh_target:{_null:true}}},{read_item:{refresh_target:{_eq:""}}}]}]}}')"
+                  '{filter:{_and:[
+                    {_or:[
+                      {_and:[{"$trigger":{collection:{_neq:"cms_block_module"}}},{read_item:{app_id:{_eq:$app_id}}}]},
+                      {_and:[{"$trigger":{collection:{_eq:"cms_block_module"}}},
+                        {read_item:{id:{_eq:"{{ read_module_placement[0].item }}"}}},
+                        {read_item:{release_channel:{_eq:$target}}},
+                        {read_item:{status:{_eq:"published"}}}]}
+                    ]},
+                    {_or:[{read_item:{site_key:{_eq:$site}}},{read_item:{site_key:{_null:true}}},{read_item:{site_key:{_eq:""}}}]},
+                    {_or:[{read_item:{refresh_target:{_eq:$target}}},{read_item:{refresh_target:{_eq:"both"}}},{read_item:{refresh_target:{_null:true}}},{read_item:{refresh_target:{_eq:""}}}]}
+                  ]}}')"
                 update_platform_app_read_options="$(jq -nc --arg app_id "${platform_app_config_id_effective}" \
                   '{collection:"platform_apps",key:$app_id,query:{fields:["id","cms_app_id","keycloak_realm","app_key","site_key","cache_refresh_enabled","production_cache_refresh_url","preview_cache_refresh_url"]},emitEvents:false,permissions:"$full"}')"
                 update_platform_app_match_options="$(jq -nc --arg realm "${platform_app_realm}" --arg app "${platform_app_key}" --arg site "${site_key}" --arg endpoint_field "${target_endpoint_field}" \
@@ -12798,10 +12816,12 @@ data:
                   '{method:"POST",url:$url,timeout:$timeout,headers:[{header:"Content-Type",value:"application/x-www-form-urlencoded"},{header:"Accept",value:"application/json"}],body:$body}')"
 
                 update_read_op_id="$(_directus_upsert_operation "${update_flow_id}" "read_item" "item-read" "Read Updated Item" 19 1 "${update_read_options}")"
+                update_module_placement_op_id="$(_directus_upsert_operation "${update_flow_id}" "read_module_placement" "item-read" "Find Updated Block Placement" 28 31 "${update_module_placement_options}")"
                 update_match_op_id="$(_directus_upsert_operation "${update_flow_id}" "match_site_target" "condition" "Match Site + Target" 37 1 "${update_match_options}")"
                 update_platform_app_read_op_id="$(_directus_upsert_operation "${update_flow_id}" "refresh_target_config" "item-read" "Read Platform App Config" 55 61 "${update_platform_app_read_options}")"
                 update_platform_app_match_op_id="$(_directus_upsert_operation "${update_flow_id}" "match_refresh_target_config" "condition" "Match Platform App Config" 73 61 "${update_platform_app_match_options}")"
-                _directus_set_operation_links "${update_read_op_id}" "${update_match_op_id}" ""
+                _directus_set_operation_links "${update_read_op_id}" "${update_module_placement_op_id}" ""
+                _directus_set_operation_links "${update_module_placement_op_id}" "${update_match_op_id}" ""
                 _directus_set_operation_links "${update_match_op_id}" "${update_platform_app_read_op_id}" ""
                 _directus_set_operation_links "${update_platform_app_read_op_id}" "${update_platform_app_match_op_id}" ""
 
