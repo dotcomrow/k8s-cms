@@ -301,15 +301,20 @@ data:
       done
     }
 
-    _rotate_billing_preview_directus_token() (
+    _rotate_billing_directus_token() (
+      billing_environment="$1"
+      case "$billing_environment" in
+        preview|production) ;;
+        *) echo "❌ Invalid billing environment for token rotation."; return 1 ;;
+      esac
       # Use the ReplicaSet revision so container restarts are idempotent.
       billing_revision="${BILLING_DIRECTUS_DEPLOYMENT_HASH:?Missing Directus deployment hash}"
       case "$billing_revision" in
         *[!a-z0-9]*) echo "❌ Invalid Directus deployment hash for billing token rotation."; return 1 ;;
       esac
 
-      billing_rotation_key="billing_preview_directus_token"
-      billing_secret_id="platform-billing-preview-directus-token"
+      billing_rotation_key="billing_${billing_environment}_directus_token"
+      billing_secret_id="platform-billing-${billing_environment}-directus-token"
       billing_vault_url="${VAULT_ADDR}/v1/secret/data/${billing_secret_id}"
       billing_tmp="$(mktemp -d)"
       trap 'rm -rf "$billing_tmp"' EXIT
@@ -319,9 +324,9 @@ data:
       billing_account_scope="
       JOIN directus.directus_access a ON a.\"user\"=u.id
       JOIN directus.directus_policies p ON p.id=a.policy
-      WHERE u.email='svc-platform-billing-preview@svc.local' AND u.status='active' AND u.role IS NULL
+      WHERE u.email='svc-platform-billing-${billing_environment}@svc.local' AND u.status='active' AND u.role IS NULL
         AND u.password IS NULL AND u.external_identifier IS NULL
-        AND p.name='platform-billing-preview-reader' AND NOT p.admin_access AND NOT p.app_access
+        AND p.name='platform-billing-${billing_environment}-reader' AND NOT p.admin_access AND NOT p.app_access
         AND NOT EXISTS (
           SELECT 1 FROM directus.directus_access extra
           WHERE extra.\"user\"=u.id AND extra.id<>a.id
@@ -329,7 +334,7 @@ data:
       billing_account_count="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atq \
         -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM directus.directus_users u ${billing_account_scope};")" || return 1
       if [ "$billing_account_count" != "1" ]; then
-        echo "❌ Preview billing service user is missing or has unexpected access."
+        echo "❌ Billing (${billing_environment}) service user is missing or has unexpected access."
         return 1
       fi
 
@@ -355,10 +360,10 @@ data:
           case "$billing_http" in
             200) billing_vault_version="$(jq -er '.data.current_version' "$billing_tmp/response")" || return 1 ;;
             404) ;;
-            *) echo "❌ Could not inspect preview billing token metadata in Vault (HTTP $billing_http)."; return 1 ;;
+            *) echo "❌ Could not inspect billing (${billing_environment}) token metadata in Vault (HTTP $billing_http)."; return 1 ;;
           esac
           ;;
-        *) echo "❌ Could not read preview billing token from Vault (HTTP $billing_http)."; return 1 ;;
+        *) echo "❌ Could not read billing (${billing_environment}) token from Vault (HTTP $billing_http)."; return 1 ;;
       esac
 
       case "$billing_token" in *[!0-9a-f]*) billing_token="" ;; esac
@@ -366,7 +371,7 @@ data:
       if [ "${#billing_token}" -ne 64 ] || [ "$billing_seen_digest" != "$billing_rotation_digest" ]; then
         billing_token="$(od -An -v -tx1 -N32 /dev/urandom | tr -d '[:space:]')"
         if [ "${#billing_token}" -ne 64 ]; then
-          echo "❌ Could not generate preview billing token."
+          echo "❌ Could not generate billing (${billing_environment}) token."
           return 1
         fi
         billing_seen_digest="$(printf '%s' "$billing_token" | sha256sum | cut -d ' ' -f 1)"
@@ -379,7 +384,7 @@ data:
             jsonb_build_object('token_sha256','${billing_seen_digest}'))
           ON CONFLICT (patch_key) DO UPDATE SET patch_checksum=EXCLUDED.patch_checksum,
             patch_status=EXCLUDED.patch_status,details=EXCLUDED.details, last_checked_at=now();" \
-          "stage preview billing token rotation" 12 || return 1
+          "stage billing (${billing_environment}) token rotation" 12 || return 1
 
         billing_http="$(printf '%s\n' "$billing_token" \
           | jq -cRn --argjson version "$billing_vault_version" '{options:{cas:$version},data:{value:input}}' \
@@ -387,7 +392,7 @@ data:
             -o "$billing_tmp/response" -w '%{http_code}' --data-binary @- "$billing_vault_url")" || return 1
         case "$billing_http" in
           200|204) ;;
-          *) echo "❌ Could not publish preview billing token to Vault (HTTP $billing_http)."; return 1 ;;
+          *) echo "❌ Could not publish billing (${billing_environment}) token to Vault (HTTP $billing_http)."; return 1 ;;
         esac
       fi
 
@@ -409,7 +414,7 @@ data:
       WHERE patch_key='${billing_rotation_key}' AND patch_checksum='${billing_revision}'
         AND details->>'token_sha256'='${billing_seen_digest}';
       IF NOT FOUND THEN
-        RAISE EXCEPTION 'Preview billing rotation changed during activation';
+        RAISE EXCEPTION 'Billing (${billing_environment}) rotation changed during activation';
       END IF;
 
       SELECT u.id INTO STRICT billing_user FROM directus.directus_users u
@@ -422,10 +427,10 @@ data:
     COMMIT;
     SQL
       then
-        echo "❌ Could not activate the preview billing token in Directus; the deployment will retry."
+        echo "❌ Could not activate the billing (${billing_environment}) token in Directus; the deployment will retry."
         return 1
       fi
-      echo "✅ Preview billing Directus token reconciled for this deployment."
+      echo "✅ Billing (${billing_environment}) Directus token reconciled for this deployment."
     )
 
     DIRECTUS_POSTSCHEMA_RECONCILE_VERSION="${DIRECTUS_POSTSCHEMA_RECONCILE_VERSION:-2026-08-08.1}"
@@ -1147,7 +1152,8 @@ data:
     if [ "${DIRECTUS_POSTSCHEMA_FORCE_RECONCILE}" != "true" ] && [ "${RECON_ALREADY_CURRENT}" = "1" ] && [ "${RECON_FLOW_HEALTHY}" = "1" ] && [ "${RECON_SCHEMA_HEALTHY}" = "1" ] && [ "${RECON_METADATA_HEALTHY}" = "1" ] && [ "${RECON_PLATFORM_PERMISSIONS_HEALTHY}" = "1" ] && [ "${RECON_TOKEN_HEALTHY}" = "1" ]; then
       psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
         "SET search_path TO directus, public; UPDATE schema_patch_log SET last_checked_at=now() WHERE patch_key='${RECON_PATCH_KEY_SQL}';" >/dev/null
-      _rotate_billing_preview_directus_token
+      _rotate_billing_directus_token preview
+      _rotate_billing_directus_token production
       echo "✅ Postschema reconcile already up to date (version=${DIRECTUS_POSTSCHEMA_RECONCILE_VERSION}, checksum=${RECON_PATCH_CHECKSUM})."
       touch "${POSTSCHEMA_DB_READY_FILE}"
       touch "${POSTSCHEMA_READY_FILE}"
@@ -11127,21 +11133,37 @@ data:
         _ensure_platform_directus_identity native-reader
         _ensure_platform_directus_identity mfe-release
 
-        _ensure_billing_preview_directus_identity() {
-          _billing_reader_name="platform-billing-preview-reader"
+        _ensure_billing_directus_identity() {
+          local _billing_environment="$1"
+          local _billing_channel _billing_app_url _billing_first_name
+          local _billing_reader_name _billing_reader_id _billing_saved_role_name
+          case "$_billing_environment" in
+            preview)
+              _billing_channel="preview"
+              _billing_app_url="preview_url"
+              _billing_first_name="Billing Preview"
+              ;;
+            production)
+              _billing_channel="prod"
+              _billing_app_url="production_url"
+              _billing_first_name="Billing Production"
+              ;;
+            *) echo "❌ Invalid billing environment for Directus catalog access."; return 1 ;;
+          esac
+          _billing_reader_name="platform-billing-${_billing_environment}-reader"
           _billing_reader_id="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
             "SELECT id FROM directus.directus_policies WHERE name='${_billing_reader_name}';")" || return 1
           if [ -z "$_billing_reader_id" ]; then
             _billing_reader_id="$(cat /proc/sys/kernel/random/uuid)"
             _psql_yb_retry "INSERT INTO directus.directus_policies (id,name,description,admin_access,app_access)
-              SELECT '${_billing_reader_id}','${_billing_reader_name}','Read-only access for preview billing',false,false
+              SELECT '${_billing_reader_id}','${_billing_reader_name}','Read-only access for ${_billing_environment} billing',false,false
               WHERE NOT EXISTS (SELECT 1 FROM directus.directus_policies WHERE name='${_billing_reader_name}');" \
-              "create preview billing reader policy" 12 || return 1
+              "create billing (${_billing_environment}) reader policy" 12 || return 1
             _billing_reader_id="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -Atc \
               "SELECT id FROM directus.directus_policies WHERE name='${_billing_reader_name}';")" || return 1
           fi
           if ! printf '%s' "$_billing_reader_id" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
-            echo "❌ Expected one preview billing reader policy."
+            echo "❌ Expected one billing (${_billing_environment}) reader policy."
             return 1
           fi
 
@@ -11160,28 +11182,28 @@ data:
                 WHERE policy='${_billing_reader_id}'
                 GROUP BY collection, action HAVING count(*)>1
               ) THEN
-                RAISE EXCEPTION 'Preview billing policy has unexpected permissions';
+                RAISE EXCEPTION 'Billing (${_billing_environment}) policy has unexpected permissions';
               END IF;
             END
-            \$\$;" "validate preview billing reader policy" 12 || return 1
+            \$\$;" "validate billing (${_billing_environment}) reader policy" 12 || return 1
 
           _billing_saved_role_name="${role_name:-}"
           role_name="$_billing_reader_name"
           _upsert_policy_action_permission "$_billing_reader_id" "cms_billing_pages" "read" \
-            '{"status":{"_eq":"published"},"release_channel":{"_eq":"preview"}}' null \
+            "{\"status\":{\"_eq\":\"published\"},\"release_channel\":{\"_eq\":\"${_billing_channel}\"}}" null \
             '["id","slug","name","status","description","image_id","image_alt","app_url","required_groups","plans","release_channel"]'
           _upsert_policy_action_permission "$_billing_reader_id" "cms_billing_settings" "read" \
-            '{"id":{"_eq":"preview"}}' null '["id","billing_origin","stripe_portal_configuration_id"]'
+            "{\"id\":{\"_eq\":\"${_billing_channel}\"}}" null '["id","billing_origin","stripe_portal_configuration_id"]'
           _upsert_policy_action_permission "$_billing_reader_id" "directus_files" "read" \
-            '{"billing_image_pages":{"_some":{"status":{"_eq":"published"},"release_channel":{"_eq":"preview"}}}}' null '["id","modified_on"]'
+            "{\"billing_image_pages\":{\"_some\":{\"status\":{\"_eq\":\"published\"},\"release_channel\":{\"_eq\":\"${_billing_channel}\"}}}}" null '["id","modified_on"]'
           _upsert_policy_action_permission "$_billing_reader_id" "platform_apps" "read" \
-            '{"site_key":{"_eq":"external"},"keycloak_realm":{"_eq":"external"},"status":{"_eq":"active"}}' null '["app_key","preview_url"]'
+            '{"site_key":{"_eq":"external"},"keycloak_realm":{"_eq":"external"},"status":{"_eq":"active"}}' null "[\"app_key\",\"${_billing_app_url}\"]"
           role_name="$_billing_saved_role_name"
 
           _psql_yb_retry "DO \$\$
             DECLARE
-              service_email constant text := 'svc-platform-billing-preview@svc.local';
-              service_description constant text := 'API service identity for reading the preview billing catalog and its settings.';
+              service_email constant text := 'svc-platform-billing-${_billing_environment}@svc.local';
+              service_description constant text := 'API service identity for reading the ${_billing_environment} billing catalog and its settings.';
               reader_policy constant uuid := '${_billing_reader_id}';
               service_user uuid;
             BEGIN
@@ -11189,37 +11211,37 @@ data:
               IF service_user IS NULL THEN
                 IF (
                   SELECT count(*) FROM directus.directus_users
-                  WHERE first_name='Billing Preview' AND last_name='Service' AND description=service_description
+                  WHERE first_name='${_billing_first_name}' AND last_name='Service' AND description=service_description
                 ) > 1 THEN
-                  RAISE EXCEPTION 'Multiple candidates for the preview billing service user';
+                  RAISE EXCEPTION 'Multiple candidates for the billing (${_billing_environment}) service user';
                 END IF;
 
                 SELECT id INTO service_user FROM directus.directus_users
-                WHERE first_name='Billing Preview' AND last_name='Service' AND description=service_description;
+                WHERE first_name='${_billing_first_name}' AND last_name='Service' AND description=service_description;
                 IF service_user IS NULL THEN
                   INSERT INTO directus.directus_users (id,email,first_name,last_name,description,status)
-                  VALUES (gen_random_uuid(),service_email,'Billing Preview','Service',service_description,'active')
+                  VALUES (gen_random_uuid(),service_email,'${_billing_first_name}','Service',service_description,'active')
                   RETURNING id INTO service_user;
                 ELSE
                   UPDATE directus.directus_users SET email=service_email
                   WHERE id=service_user AND email IS NULL AND token IS NULL
                     AND NOT EXISTS (SELECT 1 FROM directus.directus_access WHERE \"user\"=service_user);
                   IF NOT FOUND THEN
-                    RAISE EXCEPTION 'Existing preview billing user is already configured';
+                    RAISE EXCEPTION 'Existing billing (${_billing_environment}) user is already configured';
                   END IF;
                 END IF;
               END IF;
 
               IF NOT EXISTS (
                 SELECT 1 FROM directus.directus_users
-                WHERE id=service_user AND email=service_email AND first_name='Billing Preview'
+                WHERE id=service_user AND email=service_email AND first_name='${_billing_first_name}'
                   AND last_name='Service' AND description=service_description AND status='active'
                   AND role IS NULL AND password IS NULL AND external_identifier IS NULL
               ) OR EXISTS (
                 SELECT 1 FROM directus.directus_access WHERE \"user\"=service_user
                   AND (policy IS DISTINCT FROM reader_policy OR role IS NOT NULL)
               ) THEN
-                RAISE EXCEPTION 'Preview billing service user has unexpected account settings';
+                RAISE EXCEPTION 'Billing (${_billing_environment}) service user has unexpected account settings';
               END IF;
 
               INSERT INTO directus.directus_access (id,\"user\",policy)
@@ -11228,10 +11250,11 @@ data:
                 SELECT 1 FROM directus.directus_access WHERE \"user\"=service_user AND policy=reader_policy
               );
             END
-            \$\$;" "reconcile preview billing service user" 12 || return 1
+            \$\$;" "reconcile billing (${_billing_environment}) service user" 12 || return 1
         }
 
-        _ensure_billing_preview_directus_identity
+        _ensure_billing_directus_identity preview
+        _ensure_billing_directus_identity production
     
         DIRECTUS_API_BASE="http://127.0.0.1:8055"
         DIRECTUS_ACCESS_TOKEN=""
@@ -13505,7 +13528,8 @@ data:
     fi
 
 
-    _rotate_billing_preview_directus_token
+    _rotate_billing_directus_token preview
+    _rotate_billing_directus_token production
 
     RECON_DURATION_MS=$(( ($(date +%s) - RECON_STARTED_EPOCH) * 1000 ))
     psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_DATABASE" -v ON_ERROR_STOP=1 -c \
