@@ -5050,6 +5050,23 @@ data:
            AFTER INSERT ON directus.platform_apps \
            FOR EACH ROW EXECUTE FUNCTION directus.platform_apps_create_apple_associations(); \
          END IF; \
+         IF NOT EXISTS ( \
+           SELECT 1 FROM pg_trigger \
+            WHERE tgname = 'platform_apps_update_apple_associations_trigger' \
+              AND tgrelid = to_regclass('directus.platform_apps') \
+              AND NOT tgisinternal \
+         ) THEN \
+           CREATE TRIGGER platform_apps_update_apple_associations_trigger \
+           AFTER UPDATE OF app_key, organization_id, site_key, production_hostname, preview_hostname, config_json ON directus.platform_apps \
+           FOR EACH ROW \
+           WHEN (OLD.app_key IS DISTINCT FROM NEW.app_key \
+             OR OLD.organization_id IS DISTINCT FROM NEW.organization_id \
+             OR OLD.site_key IS DISTINCT FROM NEW.site_key \
+             OR OLD.production_hostname IS DISTINCT FROM NEW.production_hostname \
+             OR OLD.preview_hostname IS DISTINCT FROM NEW.preview_hostname \
+             OR (OLD.config_json #> '{nativeStore,ios}') IS DISTINCT FROM (NEW.config_json #> '{nativeStore,ios}')) \
+           EXECUTE FUNCTION directus.platform_apps_create_apple_associations(); \
+         END IF; \
        END \
        \$\$; \
        UPDATE cms_content_items ci \
