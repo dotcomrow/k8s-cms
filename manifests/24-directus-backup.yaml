@@ -11,7 +11,6 @@ data:
   RETENTION_COUNT: "2"
   VERIFY_RESTORE: "true"
   SSH_USER: "ubuntu"
-  SSH_HOST: "129.151.63.67"
   SSH_REMOTE_DB_HOST: "127.0.0.1"
   SSH_REMOTE_DB_PORT: "5432"
   SSH_LOCAL_DB_PORT: "15432"
@@ -131,6 +130,16 @@ spec:
       remoteRef:
         key: directus-backup-databases
         property: research_db_password
+    - secretKey: KEYCLOAK_DB_NAME
+      remoteRef: { key: keycloak/database-backup, property: database }
+    - secretKey: KEYCLOAK_DB_USER
+      remoteRef: { key: keycloak/database-backup, property: username }
+    - secretKey: KEYCLOAK_DB_PASSWORD
+      remoteRef: { key: keycloak/database-backup, property: password }
+    - secretKey: SSH_HOST
+      remoteRef: { key: directus_db_ssh_tunnel_host, property: value }
+    - secretKey: SSH_KNOWN_HOSTS
+      remoteRef: { key: directus_db_ssh_known_hosts, property: value }
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -202,6 +211,14 @@ data:
     [ -n "${OPENWEBUI_DB_PASSWORD:-}" ] || fail "OPENWEBUI_DB_PASSWORD is not configured"
     [ -n "${SUNCOAST_CRM_DB_PASSWORD:-}" ] || fail "SUNCOAST_CRM_DB_PASSWORD is not configured"
 
+    [ -n "${KEYCLOAK_DB_NAME:-}" ] || fail "KEYCLOAK_DB_NAME is not configured"
+    [ -n "${KEYCLOAK_DB_USER:-}" ] || fail "KEYCLOAK_DB_USER is not configured"
+    [ -n "${KEYCLOAK_DB_PASSWORD:-}" ] || fail "KEYCLOAK_DB_PASSWORD is not configured"
+    [ -n "${SSH_HOST:-}" ] || fail "SSH_HOST is not configured"
+    [ -n "${SSH_KNOWN_HOSTS:-}" ] || fail "SSH_KNOWN_HOSTS is not configured"
+    oracle_known_hosts="$WORK_DIR/oracle-known-hosts"
+    printf '%s\n' "$SSH_KNOWN_HOSTS" >"$oracle_known_hosts"
+
     echo "Starting read-only SSH tunnel to the Oracle PostgreSQL VM..."
     ssh \
       -N \
@@ -210,11 +227,11 @@ data:
       -o ExitOnForwardFailure=yes \
       -o ServerAliveInterval=15 \
       -o ServerAliveCountMax=3 \
-      -o StrictHostKeyChecking=no \
-      -o UserKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=yes \
+      -o UserKnownHostsFile="$oracle_known_hosts" \
       -o LogLevel=ERROR \
       -i "${SSH_KEY_FILE}" \
-      -L "${SSH_LOCAL_DB_PORT}:${SSH_REMOTE_DB_HOST:-127.0.0.1}:${SSH_REMOTE_DB_PORT:-5432}" \
+      -L "127.0.0.1:${SSH_LOCAL_DB_PORT}:${SSH_REMOTE_DB_HOST:-127.0.0.1}:${SSH_REMOTE_DB_PORT:-5432}" \
       "${SSH_USER}@${SSH_HOST}" &
     SSH_PID="$!"
 
@@ -388,6 +405,7 @@ data:
     backup_database openwebui "${OPENWEBUI_DB_NAME}" "${OPENWEBUI_DB_USER}" "${OPENWEBUI_DB_PASSWORD}"
     backup_database suncoast_crm "${SUNCOAST_CRM_DB_NAME}" "${SUNCOAST_CRM_DB_USER}" "${SUNCOAST_CRM_DB_PASSWORD}"
     backup_database research "${RESEARCH_DB_NAME}" "${RESEARCH_DB_USER}" "${RESEARCH_DB_PASSWORD}"
+    backup_database keycloak "${KEYCLOAK_DB_NAME}" "${KEYCLOAK_DB_USER}" "${KEYCLOAK_DB_PASSWORD}"
 
     jq -s '.' "${DATABASES_DIR}"/*/manifest.json >"${RUN_DIR}/databases.json"
     (
@@ -697,6 +715,21 @@ spec:
                     secretKeyRef:
                       name: directus-backup-databases
                       key: RESEARCH_DB_PASSWORD
+                - name: KEYCLOAK_DB_NAME
+                  valueFrom:
+                    secretKeyRef: { name: directus-backup-databases, key: KEYCLOAK_DB_NAME }
+                - name: KEYCLOAK_DB_USER
+                  valueFrom:
+                    secretKeyRef: { name: directus-backup-databases, key: KEYCLOAK_DB_USER }
+                - name: KEYCLOAK_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: directus-backup-databases, key: KEYCLOAK_DB_PASSWORD }
+                - name: SSH_HOST
+                  valueFrom:
+                    secretKeyRef: { name: directus-backup-databases, key: SSH_HOST }
+                - name: SSH_KNOWN_HOSTS
+                  valueFrom:
+                    secretKeyRef: { name: directus-backup-databases, key: SSH_KNOWN_HOSTS }
               resources:
                 requests:
                   cpu: 250m

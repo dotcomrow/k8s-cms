@@ -236,6 +236,9 @@ spec:
 
               vault policy write "directus-backup-databases" - <<'EOF'
               path "secret/data/directus-backup-databases" { capabilities = ["read"] }
+              path "secret/data/keycloak/database-backup" { capabilities = ["read"] }
+              path "secret/data/directus_db_ssh_tunnel_host" { capabilities = ["read"] }
+              path "secret/data/directus_db_ssh_known_hosts" { capabilities = ["read"] }
               EOF
 
               vault write auth/kubernetes/role/directus-backup-databases \
