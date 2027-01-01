@@ -15,7 +15,9 @@ Site entries in `manifests/15-directus-sites.yaml` are limited to Directus servi
 identity and read-policy bootstrap for `internal` and `external`. Authored records,
 app definitions, and cache-refresh endpoints are managed in Directus. Cache refresh
 URLs remain app-specific on `platform_apps` (`production_cache_refresh_url` and
-`preview_cache_refresh_url`).
+`preview_cache_refresh_url`). Generated URLs refresh the home page without
+clearing other pages. The shell’s scheduled warmer refreshes the other public
+URLs in the background.
 
 ## Platform Organization Management
 

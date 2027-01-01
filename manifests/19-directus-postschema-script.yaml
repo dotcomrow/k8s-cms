@@ -2501,8 +2501,16 @@ data:
          NEW.preview_hostname := preview_subdomain || '.' || resolved_domain; \
          NEW.production_url := 'https://' || NEW.production_hostname; \
          NEW.preview_url := 'https://' || NEW.preview_hostname; \
-         NEW.production_cache_refresh_url := NEW.production_url || '/api/cache/refresh?mode=purge-and-refresh&slug=home'; \
-         NEW.preview_cache_refresh_url := NEW.preview_url || '/api/cache/refresh?mode=purge-and-refresh&slug=home'; \
+         IF TG_OP = 'INSERT' OR NEW.production_hostname IS DISTINCT FROM OLD.production_hostname \
+           OR NULLIF(BTRIM(NEW.production_cache_refresh_url), '') IS NULL \
+           OR NEW.production_cache_refresh_url = NEW.production_url || '/api/cache/refresh?mode=purge-and-refresh&slug=home' THEN \
+           NEW.production_cache_refresh_url := NEW.production_url || '/api/cache/refresh?mode=refresh&slug=home'; \
+         END IF; \
+         IF TG_OP = 'INSERT' OR NEW.preview_hostname IS DISTINCT FROM OLD.preview_hostname \
+           OR NULLIF(BTRIM(NEW.preview_cache_refresh_url), '') IS NULL \
+           OR NEW.preview_cache_refresh_url = NEW.preview_url || '/api/cache/refresh?mode=purge-and-refresh&slug=home' THEN \
+           NEW.preview_cache_refresh_url := NEW.preview_url || '/api/cache/refresh?mode=refresh&slug=home'; \
+         END IF; \
          RETURN NEW; \
        END; \
        \$platform_apps_derive_scope_domain\$; \
@@ -2576,8 +2584,10 @@ data:
                OR RIGHT(LOWER(a.preview_hostname), LENGTH(BTRIM(o.default_domain)) + 1) <> '.' || LOWER(BTRIM(o.default_domain)) \
                OR a.production_url IS DISTINCT FROM 'https://' || a.production_hostname \
                OR a.preview_url IS DISTINCT FROM 'https://' || a.preview_hostname \
-               OR a.production_cache_refresh_url IS DISTINCT FROM 'https://' || a.production_hostname || '/api/cache/refresh?mode=purge-and-refresh&slug=home' \
-               OR a.preview_cache_refresh_url IS DISTINCT FROM 'https://' || a.preview_hostname || '/api/cache/refresh?mode=purge-and-refresh&slug=home'); \
+               OR NULLIF(BTRIM(a.production_cache_refresh_url), '') IS NULL \
+               OR a.production_cache_refresh_url = 'https://' || a.production_hostname || '/api/cache/refresh?mode=purge-and-refresh&slug=home' \
+               OR NULLIF(BTRIM(a.preview_cache_refresh_url), '') IS NULL \
+               OR a.preview_cache_refresh_url = 'https://' || a.preview_hostname || '/api/cache/refresh?mode=purge-and-refresh&slug=home'); \
        DO \$\$ \
        BEGIN \
          IF to_regclass('directus.cms_cache_refresh_targets') IS NOT NULL THEN \
@@ -2605,12 +2615,14 @@ data:
        END \
        \$\$; \
        UPDATE platform_apps \
-          SET production_cache_refresh_url = regexp_replace(COALESCE(NULLIF(BTRIM(production_url), ''), 'https://' || NULLIF(BTRIM(production_hostname), '')), '/+$', '') || '/api/cache/refresh?mode=purge-and-refresh&slug=home' \
-        WHERE (production_cache_refresh_url IS NULL OR BTRIM(production_cache_refresh_url) = '') \
+          SET production_cache_refresh_url = regexp_replace(COALESCE(NULLIF(BTRIM(production_url), ''), 'https://' || NULLIF(BTRIM(production_hostname), '')), '/+$', '') || '/api/cache/refresh?mode=refresh&slug=home' \
+        WHERE (production_cache_refresh_url IS NULL OR BTRIM(production_cache_refresh_url) = '' \
+               OR production_cache_refresh_url = regexp_replace(COALESCE(NULLIF(BTRIM(production_url), ''), 'https://' || NULLIF(BTRIM(production_hostname), '')), '/+$', '') || '/api/cache/refresh?mode=purge-and-refresh&slug=home') \
           AND (NULLIF(BTRIM(production_url), '') IS NOT NULL OR NULLIF(BTRIM(production_hostname), '') IS NOT NULL); \
        UPDATE platform_apps \
-          SET preview_cache_refresh_url = regexp_replace(COALESCE(NULLIF(BTRIM(preview_url), ''), 'https://' || NULLIF(BTRIM(preview_hostname), '')), '/+$', '') || '/api/cache/refresh?mode=purge-and-refresh&slug=home' \
-        WHERE (preview_cache_refresh_url IS NULL OR BTRIM(preview_cache_refresh_url) = '') \
+          SET preview_cache_refresh_url = regexp_replace(COALESCE(NULLIF(BTRIM(preview_url), ''), 'https://' || NULLIF(BTRIM(preview_hostname), '')), '/+$', '') || '/api/cache/refresh?mode=refresh&slug=home' \
+        WHERE (preview_cache_refresh_url IS NULL OR BTRIM(preview_cache_refresh_url) = '' \
+               OR preview_cache_refresh_url = regexp_replace(COALESCE(NULLIF(BTRIM(preview_url), ''), 'https://' || NULLIF(BTRIM(preview_hostname), '')), '/+$', '') || '/api/cache/refresh?mode=purge-and-refresh&slug=home') \
           AND (NULLIF(BTRIM(preview_url), '') IS NOT NULL OR NULLIF(BTRIM(preview_hostname), '') IS NOT NULL); \
        DROP INDEX IF EXISTS platform_apps_site_key_unique; \
        DO \$\$ \
