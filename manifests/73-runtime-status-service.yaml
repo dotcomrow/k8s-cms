@@ -98,7 +98,7 @@ spec:
             - name: PUBLIC_STATUS_CACHE_SECONDS
               value: "60"
             - name: PUBLIC_STATUS_PREWARM_SCOPES
-              value: "external/preview"
+              value: "external/preview,external/prod"
             - name: RATE_MAX
               value: "90"
           startupProbe:
